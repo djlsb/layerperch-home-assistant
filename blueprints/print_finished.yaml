@@ -1,0 +1,46 @@
+blueprint:
+  name: LayerPerch print-finished notifications
+  description: >
+    Send an alert through the Home Assistant Companion App when a selected printer
+    reports a successful finish. Choose job-status sensors that distinguish a
+    completed print from a stop or cancellation. Allow Home Assistant notifications
+    on the receiving device. The LayerPerch app can be closed.
+  domain: automation
+  source_url: https://github.com/djlsb/layerperch-home-assistant/blob/main/blueprints/print_finished.yaml
+  input:
+    job_status:
+      name: Printer job-status sensors
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: sensor
+    recipient:
+      name: Device receiving alerts
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+triggers:
+  - trigger: state
+    entity_id: !input job_status
+    to: null
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none and trigger.to_state is not none
+         and trigger.from_state.state | lower in
+             ['running', 'printing', 'prepare', 'preparing', 'slicing', 'pause',
+              'paused', 'manual pause', 'g-code pause', 'fault pause', 'resuming']
+         and trigger.to_state.state | lower in
+             ['finish', 'finished', 'complete', 'completed', 'done'] }}
+actions:
+  - domain: mobile_app
+    type: notify
+    device_id: !input recipient
+    title: Print finished
+    message: >-
+      {% set id = device_id(trigger.entity_id) %}
+      {{ (device_attr(id, 'name_by_user') or device_attr(id, 'name') if id else none)
+         or state_attr(trigger.entity_id, 'friendly_name') or 'Printer' }} finished printing.
+mode: queued

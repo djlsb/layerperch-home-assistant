@@ -17,3 +17,7 @@ For access away from home, use Home Assistant Cloud, a reachable trusted HTTPS a
 ## Background delivery
 
 Optional operator-managed delivery is in staging. An explicitly enrolled entry stores its device's selected printers, activity tokens and delivery checkpoint. The operator keeps the Apple signing key on its provider. The default connection refreshes while the app is open.
+
+### Print-finished alerts while LayerPerch is closed
+
+[Import the print-finished automation](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fdjlsb%2Flayerperch-home-assistant%2Fblob%2Fmain%2Fblueprints%2Fprint_finished.yaml), select the printers’ job-status sensors and the receiving device, then save. Alerts arrive through the Home Assistant Companion App on that device. Its system notification permission must be enabled. A sensor must report a distinct successful finish. An idle-only or binary sensor cannot confirm that a job succeeded.
