@@ -6,6 +6,7 @@ from datetime import timedelta
 
 from aiohttp import web
 from homeassistant.components import camera, image, webhook
+from homeassistant.components.stream.const import CONF_USE_WALLCLOCK_AS_TIMESTAMPS
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
@@ -63,6 +64,18 @@ def discover(hass, viewer=None):
     return collect(hass, devices, entities, viewer, rows, cameras, known)
 
 
+async def live_stream_path(hass, eid):
+    entry = er.async_get(hass).async_get(eid)
+    if entry and entry.platform == "bambu_lab":
+        # Older ha-bambulab releases pass discontinuous printer timestamps to HLS.
+        # Apply the upstream arrival-time setting to the shared camera worker.
+        entity = camera.get_camera_from_entity_id(hass, eid)
+        if entity.stream_options.setdefault(CONF_USE_WALLCLOCK_AS_TIMESTAMPS, True):
+            if stream := entity.stream:
+                stream.pyav_options.setdefault("use_wallclock_as_timestamps", "1")
+    return await camera.async_request_stream(hass, eid, "hls")
+
+
 async def async_setup_entry(hass, entry):
     enabled = bool(entry.options.get("delivery_url") and entry.options.get("delivery_grant"))
     def fleet(instance):
@@ -112,7 +125,7 @@ async def async_setup_entry(hass, entry):
                 if operation == "stream":
                     if not eid.startswith("camera."):
                         return web.Response(status=404)
-                    path = await camera.async_request_stream(hass, eid, "hls")
+                    path = await live_stream_path(hass, eid)
                     return web.json_response({"path": path}, headers=NO_STORE)
                 provider = image if eid.startswith("image.") else camera
                 frame = await provider.async_get_image(hass, eid, timeout=15)

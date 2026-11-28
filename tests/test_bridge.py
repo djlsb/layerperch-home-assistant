@@ -64,6 +64,20 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(json.loads((await call({})).body)["printers"]), 2)
         self.assertEqual((await call({"camera":"arbitrary HA entity"})).status, 404)
 
+    async def test_bambu_stream_uses_arrival_timestamps_even_after_a_snapshot(self):
+        entity = NS(stream_options={}, stream=NS(pyav_options={}))
+        bridge.er.async_get.return_value.async_get.return_value.platform = "bambu_lab"
+        with patch.object(bridge.camera, "get_camera_from_entity_id", return_value=entity), \
+                patch.object(bridge.camera, "async_request_stream", new=AsyncMock(return_value="/api/hls/fixture")):
+            self.assertEqual(await bridge.live_stream_path(self.hass, "camera.workshop"), "/api/hls/fixture")
+            self.assertTrue(entity.stream_options["use_wallclock_as_timestamps"])
+            self.assertEqual(entity.stream.pyav_options, {"use_wallclock_as_timestamps": "1"})
+            bridge.er.async_get.return_value.async_get.return_value.platform = "moonraker"
+            entity.stream_options.clear()
+            entity.stream = None
+            await bridge.live_stream_path(self.hass, "camera.workshop")
+            self.assertEqual(entity.stream_options, {})
+
     async def test_snapshot_returns_scoped_ha_camera_proxy(self):
         with patch.object(bridge.webhook, "async_register") as register:
             await bridge.async_setup_entry(self.hass, NS(title="test", data={"hook":"fixture"}, options={}, async_on_unload=MagicMock(), add_update_listener=MagicMock()))
