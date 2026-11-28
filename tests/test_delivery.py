@@ -52,3 +52,56 @@ class ErrorUpdateTests(unittest.IsolatedAsyncioTestCase):
             await worker.flush()
             flags = [call.kwargs["json"]["state"]["printers"][0].get("printError", False) for call in post.call_args_list]
             self.assertEqual(flags, [False, True, False])
+
+    async def test_phone_asleep_two_finishes_retry_and_next_job(self):
+        rows = [dict(id=key, name=name, phase="Printing", percent=p, minutes=60, camera=False)
+                for key, name, p in [(A, "Workshop", 20), (B, "Studio", 40)]]
+        registration = dict(reg(), alerts=True, start="22"*32, updates={"combined": "11"*32})
+        entry = SimpleNamespace(entry_id="fixture", options={"delivery_url": "https://example.invalid",
+                                                           "delivery_grant": "fixture"})
+        with patch.object(delivery, "Store"), patch.object(delivery, "async_get_clientsession") as session:
+            worker = delivery.Delivery(MagicMock(), entry, lambda hass: (rows, {}))
+            worker.store.async_save = AsyncMock()
+            await worker.register(registration)
+            post = session.return_value.post
+            result = post.return_value.__aenter__.return_value
+            result.status = 204
+            await worker.flush()
+            rows[0].update(phase="Done", percent=100, minutes=0)
+            await worker.flush()
+            first = post.call_args.kwargs["json"]
+            self.assertEqual(first["event"], "update")
+            self.assertEqual([r["id"] for r in first["state"]["printers"]], [B, A])
+            self.assertEqual(first["notices"], [{"name": "Workshop", "phase": "Done"}])
+            rows[1].update(phase="Done", percent=100, minutes=0)
+            result.status = 503
+            await worker.flush()
+            result.status = 204
+            await worker.flush()
+            end = post.call_args.kwargs["json"]
+            self.assertEqual(end["event"], "end")
+            self.assertEqual(end["notices"], [{"name": "Studio", "phase": "Done"}])
+            self.assertEqual([r["phase"] for r in end["state"]["printers"]], ["Done", "Done"])
+            self.assertEqual(end["token"], "11"*32)
+            await worker.flush()
+            self.assertEqual(post.call_count, 4)
+            rows[0].update(phase="Printing", percent=0, minutes=15)
+            await worker.flush()
+            self.assertEqual(post.call_args.kwargs["json"]["event"], "start")
+            self.assertEqual(post.call_args.kwargs["json"]["token"], "22"*32)
+
+    async def test_verification_follows_token_rotation_and_revocation(self):
+        import hashlib
+        token1, token2 = "33"*32, "44"*32
+        def digest(token):
+            return hashlib.sha256(bytes.fromhex(token)).hexdigest()
+        with patch.object(delivery, "Store"):
+            worker = delivery.Delivery(MagicMock(), SimpleNamespace(entry_id="fixture"), None)
+            worker.store.async_save = AsyncMock()
+            worker.store.async_remove = AsyncMock()
+            for token in (token1, token2):
+                await worker.register(dict(reg(), updates={"combined": token}))
+                self.assertTrue(worker.has_token(digest(token)))
+            self.assertFalse(worker.has_token(digest(token1)))
+            await worker.clear()
+            self.assertFalse(worker.has_token(digest(token2)))

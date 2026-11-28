@@ -4,7 +4,10 @@ import time
 from urllib.parse import urlsplit, parse_qsl
 from datetime import timedelta
 
+import voluptuous as vol
 from aiohttp import web
+from homeassistant.core import SupportsResponse
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.components import camera, image, webhook
 from homeassistant.components.stream.const import CONF_USE_WALLCLOCK_AS_TIMESTAMPS
 from homeassistant.exceptions import HomeAssistantError
@@ -16,7 +19,7 @@ from homeassistant.helpers.storage import Store
 from .compatible import collect
 from .model import normalize
 from .realtime import ViewerRTC
-from .delivery import Delivery
+from .delivery import Delivery, verification_hook
 
 DOMAIN = "printer_pair_monitor"
 FIELDS = {"print_status", "print_progress", "remaining_time", "stage", "gcode_file",
@@ -77,6 +80,27 @@ async def live_stream_path(hass, eid):
     return await camera.async_request_stream(hass, eid, "hls")
 
 
+async def async_setup(hass, config):
+    async def inspect_delivery(call):
+        matches = [entry for entry in hass.config_entries.async_entries(DOMAIN)
+                   if entry.title == call.data["viewer"]]
+        worker = hass.data.get(DOMAIN, {}).get(matches[0].entry_id) if len(matches) == 1 else None
+        if worker is None:
+            raise HomeAssistantError("Choose one configured viewing device with managed delivery enabled.")
+        if call.service == "test_live_activity":
+            try:
+                worker.begin_test()
+            except ValueError as err:
+                raise HomeAssistantError(str(err)) from err
+            await worker.flush()
+        return worker.status()
+
+    for name in ("delivery_status", "test_live_activity"):
+        async_register_admin_service(hass, DOMAIN, name, inspect_delivery,
+                                     vol.Schema({vol.Required("viewer"): str}), SupportsResponse.OPTIONAL)
+    return True
+
+
 async def async_setup_entry(hass, entry):
     enabled = bool(entry.options.get("delivery_url") and entry.options.get("delivery_grant"))
     def fleet(instance):
@@ -87,6 +111,22 @@ async def async_setup_entry(hass, entry):
     delivery = Delivery(hass, entry, fleet) if enabled else None
     if delivery:
         await delivery.load()
+        workers = hass.data.setdefault(DOMAIN, {})
+        workers[entry.entry_id] = delivery
+        entry.async_on_unload(lambda: workers.pop(entry.entry_id, None))
+        async def verify_token(hass, hook, request):
+            if request.content_length is None or request.content_length > 256:
+                return web.Response(status=400)
+            try:
+                body = await request.json()
+            except (ValueError, UnicodeError):
+                return web.Response(status=400)
+            allowed = isinstance(body, dict) and delivery.has_token(body.get("tokenHash"))
+            return web.Response(status=204 if allowed else 403, headers=NO_STORE)
+        check_hook = verification_hook(entry.data["hook"])
+        webhook.async_register(hass, DOMAIN, entry.title + " token check", check_hook,
+                               verify_token, local_only=False, allowed_methods=["POST"])
+        entry.async_on_unload(lambda: webhook.async_unregister(hass, check_hook))
         entry.async_on_unload(async_track_time_interval(hass, delivery.flush, timedelta(seconds=30)))
     async def handle(hass, hook, request):
         if request.content_length and request.content_length > 32768:
@@ -97,6 +137,8 @@ async def async_setup_entry(hass, entry):
             return web.Response(status=400)
         rows, cameras = fleet(hass)
         if payload == {}:
+            if delivery:
+                rows = delivery.test_rows(rows)
             # Older apps read the optional title from jobFile.
             payload_rows = [dict(row, jobFile=row["taskName"]) if "taskName" in row else row for row in rows]
             return web.json_response({"printers": payload_rows, "deliveryEnabled": enabled, "cameraProxy": True, "webRTC": True}, headers=NO_STORE)

@@ -1,0 +1,18 @@
+delivery_status:
+  name: Check Live Activity delivery
+  description: Show registration and the most recent delivery result for one viewing device.
+  fields:
+    viewer:
+      name: Viewing device nickname
+      required: true
+      selector:
+        text:
+test_live_activity:
+  name: Test Live Activity on a locked phone
+  description: Show two labeled test jobs on one enrolled phone. Each finishes separately. Requires two selected inactive printers. Real printer activity stops the test.
+  fields:
+    viewer:
+      name: Viewing device nickname
+      required: true
+      selector:
+        text:
