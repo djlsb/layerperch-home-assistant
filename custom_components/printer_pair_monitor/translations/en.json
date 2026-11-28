@@ -18,10 +18,11 @@
     "step": {
       "init": {
         "title": "Connect this device",
-        "description": "Paste this private device link into LayerPerch.\n\n{link}\n\n{guidance}\n\nOptional operator staging: enter the HTTPS delivery address and device grant together to send selected printer names, status and Apple delivery tokens to the enrolled provider. Camera images and this device link stay out of delivery requests.",
+        "description": "Paste this private device link into LayerPerch.\n\n{link}\n\n{guidance}\n\nManaged delivery sends selected printer names, status and Apple delivery tokens to the enrolled provider. If you enable camera photos, Home Assistant encrypts small snapshots for this viewer before sending them through the provider and Apple. Anyone with this viewing link can decrypt its photos.",
         "data": {
           "delivery_url": "Managed delivery address (optional)",
-          "delivery_grant": "Private device grant (optional)"
+          "delivery_grant": "Private device grant (optional)",
+          "encrypted_previews": "Send encrypted camera photos to this device’s Live Activities"
         }
       }
     },

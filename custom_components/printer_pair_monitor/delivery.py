@@ -11,6 +11,8 @@ from aiohttp import ClientError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 
+from .previews import Previews
+
 ACTIVE = {"Printing", "Preparing", "Calibrating", "Paused", "Manual pause", "G-code pause", "Fault pause"}
 FINISHED = {"Done", "Stopped", "Calibrated"}
 ID = re.compile(r"[a-f0-9]{64}")
@@ -59,10 +61,11 @@ class Delivery:
         self.test_started = None
         self.last_result = None
         self.last_notice_result = None
+        self.previews = Previews(hass, entry) if getattr(entry, "options", {}).get("encrypted_previews") else None
 
     def status(self):
         device = self.record.get("device", {})
-        return {"start_registered": bool(device.get("start")), "activities_registered": len(device.get("updates", {})),
+        return {"encrypted_previews": bool(self.previews), "start_registered": bool(device.get("start")), "activities_registered": len(device.get("updates", {})),
                 "selected_printers": len(device.get("order", [])), "last_delivery": self.last_result,
                 "alerts_enabled": device.get("alerts", False), "notification_registered": bool(device.get("notification")),
                 "last_notification": self.last_notice_result, "test_running": self.test_started is not None}
@@ -123,6 +126,8 @@ class Delivery:
 
     async def clear(self):
         async with self.lock:
+            if self.previews:
+                self.previews.close()
             self.record.clear()
             await self.store.async_remove()
 
@@ -197,8 +202,11 @@ class Delivery:
             if not device:
                 return
             now = int(time.time())
-            rows, _ = self.snapshot(self.hass)
+            rows, cameras = self.snapshot(self.hass)
             visible, desired = groups(self.test_rows(rows), device)
+            if self.previews:
+                self.previews.select({r["id"]: cameras[r["id"]] for rows in desired.values() for r in rows[:3]
+                                      if r.get("camera") and r["id"] in cameras})
             memo = self.record.setdefault("sent", {})
             for group in set(memo) - (set(desired) | set(device["updates"])):
                 del memo[group]
@@ -234,7 +242,15 @@ class Delivery:
                 values = (current + recent[:max(0, 3-len(current))]) if current else terminal
                 state = {"printers": [{k: v for k, v in row.items() if k not in {"taskName", "jobFile"}} for row in values[:3]],
                          "additional": max(0, len(current)-3)}
-                signature = json.dumps(state, sort_keys=True)
+                photo_times = []
+                for row in state["printers"]:
+                    frame = self.previews.frames.get(row["id"]) if self.previews else None
+                    if frame and now - frame[1] <= 300:
+                        row["sealedPreview"] = frame[2]
+                        photo_times.append(frame[1])
+                    else:
+                        photo_times.append(None)
+                signature = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
                 # Older viewers receive transitions on the existing card.
                 starts = [r for r in current if previous.get("phases", {}).get(r["id"]) in FINISHED | {"Idle"}]
                 alert = device["alerts"] and not device.get("notification") and bool(changed or starts)
@@ -253,6 +269,7 @@ class Delivery:
                 code = await self.post(session, {"token": token, "event": event, "group": group,
                                                  "state": state, "alert": alert, "notices": notices})
                 self.last_result = {"event": event, "http_status": code, "at": now,
+                                    "photo_times": photo_times,
                                     "display": [{"phase": r["phase"], "percent": r["percent"]} for r in values[:3]]}
                 if code == 410:
                     if update:

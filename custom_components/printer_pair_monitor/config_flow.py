@@ -58,10 +58,12 @@ class DeviceLink(config_entries.OptionsFlow):
             parts = urlsplit(endpoint)
             if (parts.scheme == "https" and parts.hostname and not parts.username and not parts.password
                     and not parts.query and not parts.fragment and parts.path == "/v1/activity" and len(grant) >= 32):
-                return self.async_create_entry(title="", data={"delivery_url": endpoint, "delivery_grant": grant})
+                return self.async_create_entry(title="", data={"delivery_url": endpoint, "delivery_grant": grant,
+                    "encrypted_previews": user_input.get("encrypted_previews", False)})
             errors["base"] = "invalid_delivery"
         link, guidance = device_link(self.hass, self.config_entry.data["hook"])
         return self.async_show_form(step_id="init", data_schema=vol.Schema({
+            vol.Optional("encrypted_previews", default=self.config_entry.options.get("encrypted_previews", False)): bool,
             vol.Optional("delivery_url", default=self.config_entry.options.get("delivery_url", "")): str,
             vol.Optional("delivery_grant", default=self.config_entry.options.get("delivery_grant", "")): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
         }), errors=errors, description_placeholders={"link": link, "guidance": guidance})

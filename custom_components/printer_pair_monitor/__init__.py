@@ -115,6 +115,8 @@ async def async_setup_entry(hass, entry):
     entry.async_on_unload(rtc.unload)
     delivery = Delivery(hass, entry, fleet) if enabled else None
     if delivery:
+        if delivery.previews:
+            entry.async_on_unload(delivery.previews.close)
         await delivery.load()
         workers = hass.data.setdefault(DOMAIN, {})
         workers[entry.entry_id] = delivery
