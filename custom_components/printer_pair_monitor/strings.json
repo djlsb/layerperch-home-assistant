@@ -3,9 +3,9 @@
     "step": {
       "user": {
         "title": "Add a viewing device",
-        "description": "Create a separate read-only link for each iPhone, iPad or Mac. Anyone holding the link can view configured printers and their cameras. Remove the device entry to revoke it.",
+        "description": "Name the iPhone, iPad or Mac that will use this link, for example “My iPhone” or “Workshop iPad”. Pick a label you will recognize if you need to revoke access. Anyone holding the link can view the printers and cameras shared with this device.",
         "data": {
-          "device": "Device name"
+          "device": "Viewing device nickname"
         }
       }
     },
@@ -27,6 +27,31 @@
     },
     "error": {
       "invalid_delivery": "Enter the supplied HTTPS /v1/activity URL and its device grant, or clear both fields."
+    }
+  },
+  "config_subentries": {
+    "printer": {
+      "entry_type": "Printer",
+      "initiate_flow": {
+        "user": "Add printer"
+      },
+      "abort": {
+        "already_mapped": "This status entity is already mapped for this viewing device."
+      },
+      "step": {
+        "user": {
+          "title": "Add a compatible printer",
+          "description": "Choose the job status for this printer. A binary printing sensor can report on or off. Other fields are optional. Choose a duration with units or a finish timestamp for the estimate. The selected camera is shared with this viewing device.",
+          "data": {
+            "name": "Printer name",
+            "status": "Job status",
+            "progress": "Progress (0–100%)",
+            "remaining": "Remaining time or estimated finish",
+            "camera": "Printer camera or image",
+            "error": "Print error active"
+          }
+        }
+      }
     }
   }
 }

@@ -1,6 +1,6 @@
 # LayerPerch
 
-LayerPerch connects the LayerPerch: 3D Printer Monitor app to Bambu printers already configured through [ha-bambulab](https://github.com/greghesp/ha-bambulab). It provides print status and supported chamber cameras on iPhone, iPad and Mac.
+LayerPerch shows compatible 3D printers from Home Assistant on iPhone, iPad and Mac. It discovers printers configured through ha-bambulab, Snapmaker U1 (snapmaker_u1) and Moonraker (moonraker) when their job status is exposed.
 
 ## Connect a device
 
@@ -8,7 +8,9 @@ LayerPerch connects the LayerPerch: 3D Printer Monitor app to Bambu printers alr
 
 If your Home Assistant version predates the built-in Marketplace, the [setup guide](https://djlsbusa.com/layerperch/support/) includes a manual ZIP. Copy `custom_components/printer_pair_monitor` into the Home Assistant configuration directory and restart.
 
-In **Settings → Devices & services → Add integration**, select **LayerPerch**. Create one entry per viewing device. Paste the private HTTPS link shown by Home Assistant into the app. **Configure** displays the same link later. A device link can read all configured Bambu printers and available chamber cameras. Remove its entry to revoke it. An already opened HLS session expires according to the Home Assistant stream lifecycle.
+In **Settings → Devices & services → Add integration**, select **LayerPerch**. Create one entry per viewing device. For the nickname, enter a label such as **My iPhone** or **Workshop iPad**. Paste the private HTTPS link shown by Home Assistant into the app. **Configure** displays the same link later. A device link can read automatically discovered printers and their available cameras. Remove its entry to revoke it. An already opened HLS session expires according to the Home Assistant stream lifecycle.
+
+For another printer integration, open the LayerPerch viewing device entry and choose **Add printer**. Select the job status entity. You can also select progress (0–100), remaining time (duration or finish timestamp), a printer camera or image, and a binary error sensor. Manual selections are shared with that viewing device. A template sensor can translate custom job states into values such as printing, paused, complete or idle. An on/off printing sensor also works. A printer must already expose job information to Home Assistant.
 
 For access away from home, use Home Assistant Cloud, a reachable trusted HTTPS address, or a VPN that can reach the trusted internal HTTPS address. The server must have access to the printers. Camera models and configuration determine whether a printer supplies HLS video or periodically refreshed stills.
 

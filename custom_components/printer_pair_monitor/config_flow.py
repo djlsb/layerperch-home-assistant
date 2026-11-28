@@ -1,7 +1,7 @@
 from urllib.parse import urlsplit
 
 import voluptuous as vol
-from homeassistant.helpers import selector
+from homeassistant.helpers import selector, entity_registry as er
 from homeassistant import config_entries
 from homeassistant.components import webhook
 from homeassistant.core import callback
@@ -34,7 +34,12 @@ class PairFlow(config_entries.ConfigFlow, domain=DOMAIN):
                                           data={"hook": hook},
                                           description="device_ready" if link else "https_needed",
                                           description_placeholders={"link": link, "guidance": guidance})
-        return self.async_show_form(step_id="user", data_schema=vol.Schema({vol.Required("device"): str}))
+        return self.async_show_form(step_id="user", data_schema=vol.Schema({vol.Required("device", default="My viewing device"): str}))
+
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(cls, config_entry):
+        return {"printer": PrinterMapping}
 
     @staticmethod
     @callback
@@ -60,3 +65,30 @@ class DeviceLink(config_entries.OptionsFlow):
             vol.Optional("delivery_url", default=self.config_entry.options.get("delivery_url", "")): str,
             vol.Optional("delivery_grant", default=self.config_entry.options.get("delivery_grant", "")): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
         }), errors=errors, description_placeholders={"link": link, "guidance": guidance})
+
+
+class PrinterMapping(config_entries.ConfigSubentryFlow):
+    async def async_step_user(self, user_input=None):
+        if user_input is not None:
+            registry = er.async_get(self.hass)
+            fields = {}
+            for key, eid in user_input.items():
+                if key != "name" and eid:
+                    item = registry.async_get(eid)
+                    fields[key] = item.id if item else eid
+            if any(sub.unique_id == fields["status"] for sub in self._get_entry().subentries.values()):
+                return self.async_abort(reason="already_mapped")
+            return self.async_create_entry(title=user_input["name"].strip() or "Printer",
+                                          data=fields, unique_id=fields["status"])
+
+        def entity(*domains):
+            return selector.EntitySelector(selector.EntitySelectorConfig(domain=list(domains)))
+
+        return self.async_show_form(step_id="user", data_schema=vol.Schema({
+            vol.Required("name"): str,
+            vol.Required("status"): entity("sensor", "binary_sensor", "input_select", "input_boolean", "input_text"),
+            vol.Optional("progress"): entity("sensor", "number", "input_number"),
+            vol.Optional("remaining"): entity("sensor"),
+            vol.Optional("camera"): entity("camera", "image"),
+            vol.Optional("error"): entity("binary_sensor", "input_boolean"),
+        }))

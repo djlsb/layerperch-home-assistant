@@ -11,6 +11,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
+from .compatible import collect
 from .model import normalize
 from .delivery import Delivery
 
@@ -20,10 +21,10 @@ FIELDS = {"print_status", "print_progress", "remaining_time", "stage", "gcode_fi
 NO_STORE = {"Cache-Control": "no-store"}
 
 
-def discover(hass):
+def discover(hass, viewer=None):
     devices = dr.async_get(hass)
     entities = er.async_get(hass)
-    rows, cameras = [], {}
+    rows, cameras, known = [], {}, {}
     for entry in hass.config_entries.async_entries("bambu_lab"):
         serial = entry.data.get("serial")
         if not isinstance(serial, str) or not serial:
@@ -52,14 +53,18 @@ def discover(hass):
                         duration.attributes.get("unit_of_measurement") if duration else None,
                         status.last_changed.timestamp() if status else 0, time.time(), bool(available))
         rows.append(row)
+        known[device.id] = row["id"]
         if available:
             cameras[row["id"]] = available
-    return rows, cameras
+    return collect(hass, devices, entities, viewer, rows, cameras, known)
 
 
 async def async_setup_entry(hass, entry):
     enabled = bool(entry.options.get("delivery_url") and entry.options.get("delivery_grant"))
-    delivery = Delivery(hass, entry, discover) if enabled else None
+    def fleet(instance):
+        return discover(instance, entry)
+
+    delivery = Delivery(hass, entry, fleet) if enabled else None
     if delivery:
         await delivery.load()
         entry.async_on_unload(async_track_time_interval(hass, delivery.flush, timedelta(seconds=30)))
@@ -70,7 +75,7 @@ async def async_setup_entry(hass, entry):
             payload = await request.json()
         except (ValueError, UnicodeError):
             return web.Response(status=400)
-        rows, cameras = discover(hass)
+        rows, cameras = fleet(hass)
         if payload == {}:
             return web.json_response({"printers": rows, "deliveryEnabled": enabled}, headers=NO_STORE)
         if isinstance(payload, dict) and set(payload) == {"registration"} and delivery:
