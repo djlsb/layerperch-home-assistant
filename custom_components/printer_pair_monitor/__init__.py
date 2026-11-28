@@ -120,7 +120,10 @@ async def async_setup_entry(hass, entry):
         await delivery.load()
         workers = hass.data.setdefault(DOMAIN, {})
         workers[entry.entry_id] = delivery
-        entry.async_on_unload(lambda: workers.pop(entry.entry_id, None))
+        def remove_delivery():
+            workers.pop(entry.entry_id, None)
+
+        entry.async_on_unload(remove_delivery)
         async def verify_token(hass, hook, request):
             if request.content_length is None or request.content_length > 256:
                 return web.Response(status=400)

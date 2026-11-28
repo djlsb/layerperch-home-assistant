@@ -97,3 +97,21 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.states[eid].attributes["entity_picture"] = "/api/camera_proxy/camera.unrelated?token=fixture"
         self.assertEqual((await call({"snapshot": row["id"]})).status, 404)
         self.assertEqual((await call({"snapshot": eid})).status, 404)
+
+    async def test_viewer_options_reload_cleans_up_without_returning_a_worker(self):
+        callbacks = []
+        self.hass.data = {}
+        entry = NS(entry_id="fixture", title="test", data={"hook": "test"},
+                   options={"delivery_url": "https://example.invalid", "delivery_grant": "fixture"},
+                   async_on_unload=callbacks.append, add_update_listener=lambda _: lambda: None)
+        with patch.object(bridge.Delivery, "load", new=AsyncMock()), \
+                patch.object(bridge.webhook, "async_register"), \
+                patch.object(bridge.webhook, "async_unregister", return_value=None), \
+                patch.object(bridge, "async_track_time_interval", return_value=lambda: None):
+            for _ in range(2):
+                await bridge.async_setup_entry(self.hass, entry)
+                self.assertIn(entry.entry_id, self.hass.data[bridge.DOMAIN])
+                await bridge.async_unload_entry(self.hass, entry)
+                while callbacks:
+                    self.assertIsNone(callbacks.pop()())
+                self.assertEqual(self.hass.data[bridge.DOMAIN], {})
