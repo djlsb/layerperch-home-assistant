@@ -15,6 +15,7 @@ from homeassistant.helpers.storage import Store
 
 from .compatible import collect
 from .model import normalize
+from .realtime import ViewerRTC
 from .delivery import Delivery
 
 DOMAIN = "printer_pair_monitor"
@@ -81,6 +82,8 @@ async def async_setup_entry(hass, entry):
     def fleet(instance):
         return discover(instance, entry)
 
+    rtc = ViewerRTC()
+    entry.async_on_unload(rtc.unload)
     delivery = Delivery(hass, entry, fleet) if enabled else None
     if delivery:
         await delivery.load()
@@ -96,7 +99,7 @@ async def async_setup_entry(hass, entry):
         if payload == {}:
             # Older apps read the optional title from jobFile.
             payload_rows = [dict(row, jobFile=row["taskName"]) if "taskName" in row else row for row in rows]
-            return web.json_response({"printers": payload_rows, "deliveryEnabled": enabled, "cameraProxy": True}, headers=NO_STORE)
+            return web.json_response({"printers": payload_rows, "deliveryEnabled": enabled, "cameraProxy": True, "webRTC": True}, headers=NO_STORE)
         if isinstance(payload, dict) and set(payload) == {"registration"} and delivery:
             if payload["registration"] is None:
                 await delivery.clear()
@@ -106,6 +109,14 @@ async def async_setup_entry(hass, entry):
         if not isinstance(payload, dict) or len(payload) != 1:
             return web.Response(status=400)
         operation, key = next(iter(payload.items()))
+        if operation == "webRTC":
+            try:
+                result = await rtc.handle(hass, cameras, key)
+                return web.json_response(result, headers=NO_STORE)
+            except web.HTTPException as error:
+                return web.Response(status=error.status, headers=NO_STORE)
+            except HomeAssistantError:
+                return web.Response(status=503, headers=NO_STORE)
         if operation not in {"camera", "stream", "snapshot"} or not isinstance(key, str) or key not in cameras:
             return web.Response(status=404)
         eid = cameras[key]
