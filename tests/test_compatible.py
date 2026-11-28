@@ -53,16 +53,15 @@ class CompatibleTests(unittest.TestCase):
         self.assertEqual(list(cams.values()), ["camera.chamber"])
         self.assertEqual(compatible.collect(hass, devices, registry, NS(subentries={}), [], {}, {}), ([],{}))
 
-    def test_job_filename_only_for_current_print(self):
-        from custom_components.printer_pair_monitor.model import normalize
-        for state, filename, expected in [
-            ("running", "folder/test.3mf", "test.3mf"),
-            ("pause", r"jobs\part.gcode", "part.gcode"),
-            ("idle", "old.gcode", None), ("running", "unavailable", None),
-        ]:
-            row = normalize("FIXTURE", "Printer", {"print_status":state, "gcode_file":filename}, None, 0, 1)
-            self.assertEqual(row.get("jobFile"), expected)
+    def test_named_task_sensor_and_filename_only_provider(self):
         hass = MagicMock()
-        hass.states.get.side_effect = {"sensor.status":sensor("printing"), "sensor.file":sensor("/model/gear.gcode")}.get
-        row, _ = compatible.job_row(hass, "fixture", "Printer", {"status":"sensor.status","file":"sensor.file"})
-        self.assertEqual(row["jobFile"], "gear.gcode")
+        hass.states.get.side_effect = {
+            "sensor.status": sensor("printing"),
+            "sensor.task": sensor("Coupler / two sizes"),
+            "sensor.file": sensor("/Metadata/plate_1.gcode"),
+        }.get
+        fields = {"status": "sensor.status", "file": "sensor.file"}
+        row, _ = compatible.job_row(hass, "fixture", "Printer", fields)
+        self.assertNotIn("taskName", row)
+        row, _ = compatible.job_row(hass, "fixture", "Printer", fields | {"task": "sensor.task"})
+        self.assertEqual(row["taskName"], "Coupler / two sizes")

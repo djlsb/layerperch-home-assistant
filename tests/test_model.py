@@ -26,6 +26,15 @@ class JobTests(unittest.TestCase):
             self.assertIsNone(self.row(remaining_time=value)["minutes"])
         self.assertIsNone(self.row(unit=None, remaining_time="1")["minutes"])
 
+    def test_current_task_is_independent_of_gcode_path(self):
+        fields = {"subtask_name": "Tube / Coupler + lid", "gcode_file": "/Metadata/plate_2.gcode"}
+        for phase in ("running", "pause", "prepare"):
+            self.assertEqual(self.row(phase, **fields)["taskName"], fields["subtask_name"])
+        for phase in ("finish", "idle"):
+            self.assertNotIn("taskName", self.row(phase, **fields))
+        for missing in ("", "unavailable", "N/A", "PLATE_2.GCODE", "/Metadata/plate_1.gcode"):
+            self.assertNotIn("taskName", self.row(**(fields | {"subtask_name": missing})))
+
     def test_ha_display_units(self):
         for unit, value in (("h", "1.5"), ("min", "90"), ("s", "5400")):
             self.assertEqual(self.row(unit=unit, remaining_time=value)["minutes"], 90)

@@ -49,7 +49,7 @@
             "remaining": "Remaining time or estimated finish",
             "camera": "Printer camera or image",
             "error": "Print error active",
-            "file": "Current print filename"
+            "task": "Current print task name"
           }
         }
       }

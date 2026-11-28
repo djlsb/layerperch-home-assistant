@@ -2,6 +2,7 @@
 from datetime import datetime
 import hashlib
 import math
+import re
 
 CALIBRATION = {"new_machine_auto_cali_for_user.gcode", "auto_cali_for_user_param.gcode"}
 UNKNOWN = {"", "unknown", "unavailable"}
@@ -22,11 +23,12 @@ def number(value):
         return None
 
 
-def job_filename(value):
+def task_name(value):
     if not isinstance(value, str):
         return None
-    name = value.replace("\\", "/").rsplit("/", 1)[-1]
-    name = "".join(c for c in name if c.isprintable()).strip()
+    name = "".join(c for c in value if c.isprintable()).strip()
+    if re.fullmatch(r"(?:.*[/\\])?plate_\d+\.gcode", name, re.IGNORECASE):
+        return None
     return name[:160] if name.lower() not in UNKNOWN | {"none", "null", "n/a"} else None
 
 
@@ -68,9 +70,9 @@ def normalize(serial, name, values, unit, changed, now, camera=False):
     row = dict(id=identifier(serial), name=name[:64], phase=phase, percent=percent,
                minutes=minutes, camera=camera)
     if phase in {"Preparing", "Printing", "Paused", "Manual pause", "G-code pause", "Fault pause"}:
-        current = job_filename(values.get("gcode_file")) or job_filename(values.get("subtask_name"))
+        current = task_name(values.get("subtask_name")) or task_name(values.get("task_name"))
         if current:
-            row["jobFile"] = current
+            row["taskName"] = current
     if phase in {"Manual pause", "G-code pause"} and values.get("print_error") == "on":
         row["printError"] = True
     return row

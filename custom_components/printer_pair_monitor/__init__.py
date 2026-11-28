@@ -18,7 +18,7 @@ from .delivery import Delivery
 
 DOMAIN = "printer_pair_monitor"
 FIELDS = {"print_status", "print_progress", "remaining_time", "stage", "gcode_file",
-          "subtask_name", "start_time", "print_error", "camera", "p1p_camera"}
+          "subtask_name", "task_name", "start_time", "print_error", "camera", "p1p_camera"}
 NO_STORE = {"Cache-Control": "no-store"}
 
 
@@ -81,7 +81,9 @@ async def async_setup_entry(hass, entry):
             return web.Response(status=400)
         rows, cameras = fleet(hass)
         if payload == {}:
-            return web.json_response({"printers": rows, "deliveryEnabled": enabled, "cameraProxy": True}, headers=NO_STORE)
+            # Older apps read the optional title from jobFile.
+            payload_rows = [dict(row, jobFile=row["taskName"]) if "taskName" in row else row for row in rows]
+            return web.json_response({"printers": payload_rows, "deliveryEnabled": enabled, "cameraProxy": True}, headers=NO_STORE)
         if isinstance(payload, dict) and set(payload) == {"registration"} and delivery:
             if payload["registration"] is None:
                 await delivery.clear()

@@ -28,7 +28,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             rows = []
             for key, domain, state in [("print_status", "sensor", "running"), ("print_progress", "sensor", "0"),
                                        ("remaining_time", "sensor", "1"), ("camera", "camera", "idle" if entry.entry_id == "0" else "unavailable"),
-                                       ("camera", "switch", "on"), ("cover_image", "image", "2026-01-01")]:
+                                       ("camera", "switch", "on"), ("subtask_name", "sensor", "Garden / Tray"),
+                                       ("gcode_file", "sensor", "/Metadata/plate_1.gcode"), ("cover_image", "image", "2026-01-01")]:
                 eid = f"{domain}.renamed_{entry.entry_id}_{len(rows)}"
                 rows.append(NS(platform="bambu_lab", disabled_by=None, unique_id=entry.data["serial"]+"_"+key, entity_id=eid))
                 self.states[eid] = NS(state=state, attributes={"unit_of_measurement":"h"},
@@ -72,6 +73,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         fleet = json.loads((await call({})).body)
         self.assertTrue(fleet["cameraProxy"])
         row = fleet["printers"][0]
+        self.assertEqual((row["taskName"], row["jobFile"]), ("Garden / Tray", "Garden / Tray"))
         eid = next(e.entity_id for e in self.entities["0"] if e.entity_id.startswith("camera."))
         path = f"/api/camera_proxy/{eid}?token=fixture"
         self.states[eid].attributes["entity_picture"] = path

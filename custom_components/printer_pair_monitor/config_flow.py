@@ -87,7 +87,7 @@ class PrinterMapping(config_entries.ConfigSubentryFlow):
         return self.async_show_form(step_id="user", data_schema=vol.Schema({
             vol.Required("name"): str,
             vol.Required("status"): entity("sensor", "binary_sensor", "input_select", "input_boolean", "input_text"),
-            vol.Optional("file"): entity("sensor", "input_text"),
+            vol.Optional("task"): entity("sensor", "input_text"),
             vol.Optional("progress"): entity("sensor", "number", "input_number"),
             vol.Optional("remaining"): entity("sensor"),
             vol.Optional("camera"): entity("camera", "image"),

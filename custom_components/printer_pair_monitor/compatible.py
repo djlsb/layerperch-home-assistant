@@ -5,12 +5,12 @@ import time
 
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from .model import job_filename, number
+from .model import number, task_name
 
 PROVIDERS = {"snapmaker_u1", "moonraker"}
 SENSORS = {
     "status": ("print_state",),
-    "file": ("filename", "current_file"),
+    "task": ("task_name", "subtask_name", "job_name"),
     "progress": ("print_progress", "progress"),
     "remaining": ("time_remaining", "print_time_left"),
 }
@@ -81,9 +81,9 @@ def job_row(hass, identity, name, fields):
     eid = fields["camera"] if camera and camera.state != "unavailable" else None
     row = dict(id=identity, name=name[:64], phase=phase, percent=percent,
                minutes=minutes_left(states.get("remaining"), percent), camera=bool(eid))
-    if phase in {"Printing", "Preparing", "Paused", "Fault pause"} and (file := states.get("file")):
-        if current := job_filename(file.state):
-            row["jobFile"] = current
+    if phase in {"Printing", "Preparing", "Paused", "Fault pause"} and (task := states.get("task")):
+        if current := task_name(task.state):
+            row["taskName"] = current
     return row, eid
 
 
@@ -125,10 +125,10 @@ def collect(hass, devices, entities, viewer, rows, cameras, known):
             # Keep Bambu's calibration and pause classification, including error flags.
             previous["name"] = sub.title[:64]
             mapped, camera = job_row(hass, rid, sub.title, fields)
-            if "file" in fields:
-                previous.pop("jobFile", None)
-                if "jobFile" in mapped:
-                    previous["jobFile"] = mapped["jobFile"]
+            if "task" in fields:
+                previous.pop("taskName", None)
+                if "taskName" in mapped:
+                    previous["taskName"] = mapped["taskName"]
             if "progress" in fields:
                 previous["percent"] = mapped["percent"]
             if "remaining" in fields:
