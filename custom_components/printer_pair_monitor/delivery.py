@@ -106,7 +106,14 @@ class Delivery:
         if not valid_registration(registration):
             return False
         async with self.lock:
-            if registration != self.record.get("device"):
+            previous = self.record.get("device", {})
+            # ActivityKit can wake the app before ordinary APNs registration finishes.
+            # Retain the existing alert destination only for the same identified phone.
+            if (registration["alerts"] and "notification" not in registration
+                    and previous.get("notification") and registration.get("start")
+                    and registration["start"] == previous.get("start")):
+                registration = dict(registration, notification=previous["notification"])
+            if registration != previous:
                 self.record["device"] = registration
                 await self.store.async_save(self.record)
         return True

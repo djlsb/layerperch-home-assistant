@@ -33,6 +33,24 @@ class PreferenceTests(unittest.TestCase):
 
 
 class ErrorUpdateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_partial_activity_registration_preserves_only_same_phones_enabled_alerts(self):
+        start, alert = "11"*32, "22"*32
+        registered = dict(reg(), start=start, alerts=True, notification=alert)
+        with patch.object(delivery, "Store"):
+            worker = delivery.Delivery(MagicMock(), SimpleNamespace(entry_id="fixture"), None)
+            worker.store.async_save = AsyncMock()
+            partial = dict(reg(), start=start, alerts=True, updates={"combined": "33"*32})
+            await worker.register(registered)
+            await worker.register(partial)
+            self.assertEqual(worker.record["device"], dict(partial, notification=alert))
+            for changed in (dict(partial, alerts=False), dict(partial, start="44"*32), dict(partial, start=None)):
+                await worker.register(registered)
+                await worker.register(changed)
+                self.assertNotIn("notification", worker.record["device"])
+            await worker.register(registered)
+            await worker.register(dict(partial, notification="55"*32))
+            self.assertEqual(worker.record["device"]["notification"], "55"*32)
+
     async def test_error_only_change_bypasses_unchanged_update_suppression(self):
         row = dict(id=A, name="Workshop", phase="G-code pause", percent=71, minutes=10, camera=False)
         device = reg()
