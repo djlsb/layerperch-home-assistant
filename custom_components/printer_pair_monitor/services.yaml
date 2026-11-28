@@ -16,3 +16,12 @@ test_live_activity:
       required: true
       selector:
         text:
+test_job_notification:
+  name: Test a printer notification
+  description: Send a labeled test to an enrolled iPhone with print alerts enabled. Can be used while a printer is running.
+  fields:
+    viewer:
+      name: Viewing device nickname
+      required: true
+      selector:
+        text:

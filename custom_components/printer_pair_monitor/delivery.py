@@ -5,6 +5,7 @@ import hmac
 import json
 import re
 import time
+import uuid
 
 from aiohttp import ClientError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -22,7 +23,9 @@ def verification_hook(viewer_hook):
 
 
 def valid_registration(value):
-    if not isinstance(value, dict) or set(value) != {"layout", "order", "alerts", "start", "updates"}:
+    if not isinstance(value, dict) or set(value) - {"notification"} != {"layout", "order", "alerts", "start", "updates"}:
+        return False
+    if "notification" in value and (not isinstance(value["notification"], str) or not TOKEN.fullmatch(value["notification"])):
         return False
     if value["layout"] not in ("combined", "separate") or type(value["alerts"]) is not bool:
         return False
@@ -55,12 +58,14 @@ class Delivery:
         self.lock = asyncio.Lock()
         self.test_started = None
         self.last_result = None
+        self.last_notice_result = None
 
     def status(self):
         device = self.record.get("device", {})
         return {"start_registered": bool(device.get("start")), "activities_registered": len(device.get("updates", {})),
                 "selected_printers": len(device.get("order", [])), "last_delivery": self.last_result,
-                "test_running": self.test_started is not None}
+                "alerts_enabled": device.get("alerts", False), "notification_registered": bool(device.get("notification")),
+                "last_notification": self.last_notice_result, "test_running": self.test_started is not None}
 
     def begin_test(self):
         device = self.record.get("device", {})
@@ -103,11 +108,16 @@ class Delivery:
                 await self.store.async_save(self.record)
         return True
 
-    def has_token(self, digest):
+    def has_token(self, digest, purpose="activity"):
         if not isinstance(digest, str) or not ID.fullmatch(digest):
             return False
         device = self.record.get("device", {})
-        tokens = [device.get("start"), *device.get("updates", {}).values()]
+        if purpose == "notification":
+            tokens = [device.get("notification")] if device.get("alerts") else []
+        elif purpose == "activity":
+            tokens = [device.get("start"), *device.get("updates", {}).values()]
+        else:
+            return False
         return any(hmac.compare_digest(digest, hashlib.sha256(bytes.fromhex(token)).hexdigest())
                    for token in tokens if token)
 
@@ -115,6 +125,71 @@ class Delivery:
         async with self.lock:
             self.record.clear()
             await self.store.async_remove()
+
+    async def post(self, session, payload):
+        try:
+            async with asyncio.timeout(9):
+                async with session.post(self.entry.options["delivery_url"], allow_redirects=False,
+                        headers={"Authorization": "Bearer " + self.entry.options["delivery_grant"]},
+                        json=payload) as response:
+                    return response.status
+        except (ClientError, TimeoutError):
+            return 503
+
+    async def test_notification(self):
+        async with self.lock:
+            device = self.record.get("device", {})
+            if not device.get("notification") or not device.get("alerts"):
+                raise ValueError("Enable print alerts and open LayerPerch build 18 or later once.")
+            notice = {"id": uuid.uuid4().hex, "printer": "0"*64, "name": "LayerPerch", "phase": "Delivery check"}
+            code = await self.post(async_get_clientsession(self.hass), {"event": "notification",
+                                   "token": device["notification"], "notice": notice})
+            self.last_notice_result = {"phase": notice["phase"], "at": int(time.time()), "http_status": code}
+            return self.status()
+
+    async def notify_jobs(self, session, device, visible, now):
+        # Separate from ActivityKit. A dismissed card must not disable job alerts.
+        tracked = self.record.get("job_phases", {})
+        phases = {}
+        pending = []
+        enabled = device.get("alerts") and device.get("notification")
+        selected = {row["id"] for row in visible}
+        if enabled:
+            pending = [v for v in self.record.get("pending_notices", [])
+                       if v["printer"] in selected and now - v["at"] < 3600]
+        for row in visible:
+            key, phase = row["id"], row["phase"]
+            old = tracked.get(key)
+            if phase in {"Offline", "Status unknown"}:
+                if old: phases[key] = old
+                continue
+            phases[key] = phase
+            if not enabled or old is None or old == phase:
+                continue
+            if old not in ACTIVE and phase in ACTIVE:
+                event = "Started"
+            elif old in ACTIVE and (phase in FINISHED or phase in {"Paused", "Manual pause", "G-code pause", "Fault pause"}):
+                event = phase
+            else:
+                continue
+            pending.append({"id": uuid.uuid4().hex, "at": now, "name": row["name"], "printer": key, "phase": event})
+        if phases != tracked or pending != self.record.get("pending_notices", []):
+            self.record.update(job_phases=phases, pending_notices=pending)
+            await self.store.async_save(self.record)
+        while pending:
+            notice = pending[0]
+            code = await self.post(session, {"event": "notification", "token": device["notification"],
+                                             "notice": notice})
+            self.last_notice_result = {"phase": notice["phase"], "at": now, "http_status": code}
+            if code == 410:
+                device.pop("notification", None)
+                pending.clear()
+            elif code == 204:
+                pending.pop(0)
+            else:
+                break
+            self.record["pending_notices"] = pending
+            await self.store.async_save(self.record)
 
     async def flush(self, _=None):
         async with self.lock:
@@ -128,6 +203,7 @@ class Delivery:
             for group in set(memo) - (set(desired) | set(device["updates"])):
                 del memo[group]
             session = async_get_clientsession(self.hass)
+            await self.notify_jobs(session, device, visible, now)
             for group in list(dict.fromkeys([*device["updates"], *desired])):
                 current = desired.get(group, [])
                 update = device["updates"].get(group)
@@ -159,8 +235,12 @@ class Delivery:
                 state = {"printers": [{k: v for k, v in row.items() if k not in {"taskName", "jobFile"}} for row in values[:3]],
                          "additional": max(0, len(current)-3)}
                 signature = json.dumps(state, sort_keys=True)
-                alert = device["alerts"] and bool(changed)
+                # Older viewers receive transitions on the existing card.
+                starts = [r for r in current if previous.get("phases", {}).get(r["id"]) in FINISHED | {"Idle"}]
+                alert = device["alerts"] and not device.get("notification") and bool(changed or starts)
                 notices = [{"name": r["name"], "phase": r["phase"]} for r in changed[:3]] if alert else []
+                if alert and starts:
+                    notices = (notices + [{"name": r["name"], "phase": "Started"} for r in starts])[:3]
                 same_token = previous.get("token") == token
                 if same_token:
                     if event == "end" and previous.get("event") == "end":
@@ -168,16 +248,10 @@ class Delivery:
                     age = now - previous.get("at", 0)
                     if event == "start" and age < 900:
                         continue
-                    if previous.get("signature") == signature and event == previous.get("event") and age < 600 and not alert:
+                    if previous.get("signature") == signature and event == previous.get("event") and age < 60 and not alert:
                         continue
-                try:
-                    async with asyncio.timeout(9):
-                        async with session.post(self.entry.options["delivery_url"], allow_redirects=False,
-                            headers={"Authorization": "Bearer " + self.entry.options["delivery_grant"]},
-                            json={"token": token, "event": event, "group": group, "state": state, "alert": alert, "notices": notices}) as response:
-                            code = response.status
-                except (ClientError, TimeoutError):
-                    break
+                code = await self.post(session, {"token": token, "event": event, "group": group,
+                                                 "state": state, "alert": alert, "notices": notices})
                 self.last_result = {"event": event, "http_status": code, "at": now,
                                     "display": [{"phase": r["phase"], "percent": r["percent"]} for r in values[:3]]}
                 if code == 410:

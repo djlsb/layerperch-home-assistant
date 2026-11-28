@@ -16,7 +16,9 @@ For access away from home, use Home Assistant Cloud, a reachable trusted HTTPS a
 
 ## Background delivery
 
-Optional operator-managed delivery is in staging. An explicitly enrolled entry stores its device's selected printers, activity tokens and delivery checkpoint. The operator keeps the Apple signing key on its provider. The default connection refreshes while the app is open.
+For an operator-enrolled viewer, Home Assistant sends selected printers’ progress through Apple Push Notification service. The companion checks every 30 seconds and refreshes an unchanged active reading after one minute. iOS schedules presentation on the Lock Screen. In LayerPerch build 18 and later, enabling print alerts and allowing system notifications also enrolls that device for individual start, pause and finish notifications, including when its Live Activity has been dismissed. Home Assistant stores the enrolled tokens and checkpoints. The operator keeps the signing key on its provider.
+
+An administrator can run **LayerPerch: Check Live Activity delivery** to see the token registration and most recent Apple acceptance. **Test a printer notification** sends a labeled test to that phone while existing jobs continue.
 
 ### Print-finished alerts while LayerPerch is closed
 

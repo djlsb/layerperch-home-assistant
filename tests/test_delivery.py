@@ -105,3 +105,35 @@ class ErrorUpdateTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(worker.has_token(digest(token1)))
             await worker.clear()
             self.assertFalse(worker.has_token(digest(token2)))
+
+    async def test_alerts_without_an_activity_and_retry(self):
+        device = dict(reg(), alerts=True, notification="55"*32)
+        rows = [dict(id=key,name=key[:1],phase="Idle") for key in (A,B)]
+        with patch.object(delivery, "Store"):
+            worker = delivery.Delivery(MagicMock(), SimpleNamespace(entry_id="fixture"), None)
+            worker.store.async_save = AsyncMock()
+            worker.post = AsyncMock(return_value=204)
+            await worker.register(device)
+            self.assertTrue(worker.has_token(delivery.hashlib.sha256(bytes.fromhex(device["notification"])).hexdigest(), "notification"))
+            self.assertFalse(worker.has_token(delivery.hashlib.sha256(bytes.fromhex(device["notification"])).hexdigest()))
+            await worker.notify_jobs(None,device,rows,1)
+            worker.post.assert_not_awaited()
+            rows[0]["phase"]="Preparing"
+            await worker.notify_jobs(None,device,rows,2)
+            rows[0]["phase"]="Printing"
+            rows[1]["phase"]="Printing"
+            await worker.notify_jobs(None,device,rows,3)
+            rows[0]["phase"]="Offline"
+            await worker.notify_jobs(None,device,rows,4)
+            rows[0]["phase"]="Done"
+            worker.post.return_value=503
+            await worker.notify_jobs(None,device,rows,5)
+            worker.post.return_value=204
+            rows[1]["phase"]="Done"
+            await worker.notify_jobs(None,device,rows,6)
+            await worker.notify_jobs(None,device,rows,7)
+            notices=[c.args[1]["notice"] for c in worker.post.await_args_list]
+            self.assertEqual([(n["name"],n["phase"]) for n in notices],
+                             [("a","Started"),("b","Started"),("a","Done"),("a","Done"),("b","Done")])
+            self.assertEqual(notices[2]["id"],notices[3]["id"])
+            self.assertEqual(worker.record["pending_notices"],[])

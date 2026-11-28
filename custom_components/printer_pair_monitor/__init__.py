@@ -87,6 +87,11 @@ async def async_setup(hass, config):
         worker = hass.data.get(DOMAIN, {}).get(matches[0].entry_id) if len(matches) == 1 else None
         if worker is None:
             raise HomeAssistantError("Choose one configured viewing device with managed delivery enabled.")
+        if call.service == "test_job_notification":
+            try:
+                return await worker.test_notification()
+            except ValueError as err:
+                raise HomeAssistantError(str(err)) from err
         if call.service == "test_live_activity":
             try:
                 worker.begin_test()
@@ -95,7 +100,7 @@ async def async_setup(hass, config):
             await worker.flush()
         return worker.status()
 
-    for name in ("delivery_status", "test_live_activity"):
+    for name in ("delivery_status", "test_live_activity", "test_job_notification"):
         async_register_admin_service(hass, DOMAIN, name, inspect_delivery,
                                      vol.Schema({vol.Required("viewer"): str}), SupportsResponse.OPTIONAL)
     return True
@@ -121,7 +126,7 @@ async def async_setup_entry(hass, entry):
                 body = await request.json()
             except (ValueError, UnicodeError):
                 return web.Response(status=400)
-            allowed = isinstance(body, dict) and delivery.has_token(body.get("tokenHash"))
+            allowed = isinstance(body, dict) and delivery.has_token(body.get("tokenHash"), body.get("purpose", "activity"))
             return web.Response(status=204 if allowed else 403, headers=NO_STORE)
         check_hook = verification_hook(entry.data["hook"])
         webhook.async_register(hass, DOMAIN, entry.title + " token check", check_hook,
@@ -141,7 +146,7 @@ async def async_setup_entry(hass, entry):
                 rows = delivery.test_rows(rows)
             # Older apps read the optional title from jobFile.
             payload_rows = [dict(row, jobFile=row["taskName"]) if "taskName" in row else row for row in rows]
-            return web.json_response({"printers": payload_rows, "deliveryEnabled": enabled, "cameraProxy": True, "webRTC": True}, headers=NO_STORE)
+            return web.json_response({"printers": payload_rows, "deliveryEnabled": enabled, "jobNotifications": enabled, "cameraProxy": True, "webRTC": True}, headers=NO_STORE)
         if isinstance(payload, dict) and set(payload) == {"registration"} and delivery:
             if payload["registration"] is None:
                 await delivery.clear()
