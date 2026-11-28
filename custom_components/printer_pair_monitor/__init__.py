@@ -41,6 +41,9 @@ def discover(hass, viewer=None):
             if entity.platform != "bambu_lab" or entity.disabled_by:
                 continue
             suffix = entity.unique_id.removeprefix(serial + "_")
+            # ha-bambulab can reuse the camera unique ID for its power switch.
+            if suffix in {"camera", "p1p_camera"} and not entity.entity_id.startswith("camera."):
+                continue
             if suffix in FIELDS and entity.unique_id == serial + "_" + suffix:
                 mapped[suffix] = entity.entity_id
         def state(key):

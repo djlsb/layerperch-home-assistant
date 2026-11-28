@@ -28,7 +28,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             rows = []
             for key, domain, state in [("print_status", "sensor", "running"), ("print_progress", "sensor", "0"),
                                        ("remaining_time", "sensor", "1"), ("camera", "camera", "idle" if entry.entry_id == "0" else "unavailable"),
-                                       ("cover_image", "image", "2026-01-01")]:
+                                       ("camera", "switch", "on"), ("cover_image", "image", "2026-01-01")]:
                 eid = f"{domain}.renamed_{entry.entry_id}_{len(rows)}"
                 rows.append(NS(platform="bambu_lab", disabled_by=None, unique_id=entry.data["serial"]+"_"+key, entity_id=eid))
                 self.states[eid] = NS(state=state, attributes={"unit_of_measurement":"h"},
