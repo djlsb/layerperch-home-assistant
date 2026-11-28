@@ -22,6 +22,14 @@ def number(value):
         return None
 
 
+def job_filename(value):
+    if not isinstance(value, str):
+        return None
+    name = value.replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(c for c in name if c.isprintable()).strip()
+    return name[:160] if name.lower() not in UNKNOWN | {"none", "null", "n/a"} else None
+
+
 def normalize(serial, name, values, unit, changed, now, camera=False):
     status = values.get("print_status", "")
     phase = PHASES.get(status, "Status unknown")
@@ -59,6 +67,10 @@ def normalize(serial, name, values, unit, changed, now, camera=False):
             minutes = 0
     row = dict(id=identifier(serial), name=name[:64], phase=phase, percent=percent,
                minutes=minutes, camera=camera)
+    if phase in {"Preparing", "Printing", "Paused", "Manual pause", "G-code pause", "Fault pause"}:
+        current = job_filename(values.get("gcode_file")) or job_filename(values.get("subtask_name"))
+        if current:
+            row["jobFile"] = current
     if phase in {"Manual pause", "G-code pause"} and values.get("print_error") == "on":
         row["printError"] = True
     return row

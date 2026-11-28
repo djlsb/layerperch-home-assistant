@@ -49,3 +49,17 @@ class CompatibleTests(unittest.TestCase):
         self.assertEqual((rows[0]["phase"], rows[0]["minutes"], rows[0]["percent"]), ("Fault pause",None,None))
         self.assertEqual(list(cams.values()), ["camera.chamber"])
         self.assertEqual(compatible.collect(hass, devices, registry, NS(subentries={}), [], {}, {}), ([],{}))
+
+    def test_job_filename_only_for_current_print(self):
+        from custom_components.printer_pair_monitor.model import normalize
+        for state, filename, expected in [
+            ("running", "folder/test.3mf", "test.3mf"),
+            ("pause", r"jobs\part.gcode", "part.gcode"),
+            ("idle", "old.gcode", None), ("running", "unavailable", None),
+        ]:
+            row = normalize("FIXTURE", "Printer", {"print_status":state, "gcode_file":filename}, None, 0, 1)
+            self.assertEqual(row.get("jobFile"), expected)
+        hass = MagicMock()
+        hass.states.get.side_effect = {"sensor.status":sensor("printing"), "sensor.file":sensor("/model/gear.gcode")}.get
+        row, _ = compatible.job_row(hass, "fixture", "Printer", {"status":"sensor.status","file":"sensor.file"})
+        self.assertEqual(row["jobFile"], "gear.gcode")

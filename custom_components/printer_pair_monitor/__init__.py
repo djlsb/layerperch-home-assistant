@@ -1,6 +1,7 @@
 """Read-only per-device bridge for LayerPerch."""
 import asyncio
 import time
+from urllib.parse import urlsplit, parse_qsl
 from datetime import timedelta
 
 from aiohttp import web
@@ -77,7 +78,7 @@ async def async_setup_entry(hass, entry):
             return web.Response(status=400)
         rows, cameras = fleet(hass)
         if payload == {}:
-            return web.json_response({"printers": rows, "deliveryEnabled": enabled}, headers=NO_STORE)
+            return web.json_response({"printers": rows, "deliveryEnabled": enabled, "cameraProxy": True}, headers=NO_STORE)
         if isinstance(payload, dict) and set(payload) == {"registration"} and delivery:
             if payload["registration"] is None:
                 await delivery.clear()
@@ -87,18 +88,29 @@ async def async_setup_entry(hass, entry):
         if not isinstance(payload, dict) or len(payload) != 1:
             return web.Response(status=400)
         operation, key = next(iter(payload.items()))
-        if operation not in {"camera", "stream"} or not isinstance(key, str) or key not in cameras:
+        if operation not in {"camera", "stream", "snapshot"} or not isinstance(key, str) or key not in cameras:
             return web.Response(status=404)
         eid = cameras[key]
+        if operation == "snapshot":
+            state = hass.states.get(eid)
+            picture = state.attributes.get("entity_picture") if state else None
+            if isinstance(picture, str):
+                path = urlsplit(picture)
+                domain = eid.partition(".")[0]
+                if (not path.scheme and not path.netloc and not path.fragment
+                        and path.path == f"/api/{domain}_proxy/{eid}"
+                        and any(k == "token" and v for k, v in parse_qsl(path.query))):
+                    return web.json_response({"path": picture}, headers=NO_STORE)
+            return web.Response(status=404, headers=NO_STORE)
         try:
-            async with asyncio.timeout(10):
+            async with asyncio.timeout(20):
                 if operation == "stream":
                     if not eid.startswith("camera."):
                         return web.Response(status=404)
                     path = await camera.async_request_stream(hass, eid, "hls")
                     return web.json_response({"path": path}, headers=NO_STORE)
                 provider = image if eid.startswith("image.") else camera
-                frame = await provider.async_get_image(hass, eid, timeout=8)
+                frame = await provider.async_get_image(hass, eid, timeout=15)
                 return web.Response(body=frame.content, content_type=frame.content_type, headers=NO_STORE)
         except (HomeAssistantError, TimeoutError, KeyError):
             return web.Response(status=503, headers=NO_STORE)

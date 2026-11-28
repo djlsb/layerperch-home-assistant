@@ -62,3 +62,22 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await call({"camera":fleet[0]["id"]})).status, 503)
         self.assertEqual(len(json.loads((await call({})).body)["printers"]), 2)
         self.assertEqual((await call({"camera":"arbitrary HA entity"})).status, 404)
+
+    async def test_snapshot_returns_scoped_ha_camera_proxy(self):
+        with patch.object(bridge.webhook, "async_register") as register:
+            await bridge.async_setup_entry(self.hass, NS(title="test", data={"hook":"fixture"}, options={}, async_on_unload=MagicMock(), add_update_listener=MagicMock()))
+            handle = register.call_args.args[4]
+        async def call(body):
+            return await handle(self.hass, "fixture", NS(json=AsyncMock(return_value=body), content_length=100))
+        fleet = json.loads((await call({})).body)
+        self.assertTrue(fleet["cameraProxy"])
+        row = fleet["printers"][0]
+        eid = next(e.entity_id for e in self.entities["0"] if e.entity_id.startswith("camera."))
+        path = f"/api/camera_proxy/{eid}?token=fixture"
+        self.states[eid].attributes["entity_picture"] = path
+        response = await call({"snapshot": row["id"]})
+        self.assertEqual(json.loads(response.body), {"path": path})
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.states[eid].attributes["entity_picture"] = "/api/camera_proxy/camera.unrelated?token=fixture"
+        self.assertEqual((await call({"snapshot": row["id"]})).status, 404)
+        self.assertEqual((await call({"snapshot": eid})).status, 404)

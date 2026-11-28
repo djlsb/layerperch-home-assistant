@@ -90,7 +90,7 @@ class Delivery:
                 if not token:
                     continue
                 values = current or [r for r in visible if (group == "combined" or r["id"] == group) and r["phase"] in FINISHED]
-                state = {"printers": values[:3], "additional": max(0, len(values)-3)}
+                state = {"printers": [{k: v for k, v in row.items() if k != "jobFile"} for row in values[:3]], "additional": max(0, len(values)-3)}
                 signature = json.dumps([[r["id"], r["name"], r["phase"], r["percent"], r["minutes"], r.get("printError", False)] for r in values])
                 previous = memo.get(group, {})
                 same_token = previous.get("token") == token

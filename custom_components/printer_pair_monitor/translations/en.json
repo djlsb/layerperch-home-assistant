@@ -48,7 +48,8 @@
             "progress": "Progress (0–100%)",
             "remaining": "Remaining time or estimated finish",
             "camera": "Printer camera or image",
-            "error": "Print error active"
+            "error": "Print error active",
+            "file": "Current print filename"
           }
         }
       }
