@@ -1,0 +1,22 @@
+{
+  "domain": "printer_pair_monitor",
+  "name": "LayerPerch",
+  "after_dependencies": [
+    "bambu_lab",
+    "camera",
+    "image"
+  ],
+  "codeowners": [
+    "@djlsb"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "webhook"
+  ],
+  "documentation": "https://djlsbusa.com/layerperch/support/",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/djlsb01/layerperch-home-assistant/issues",
+  "requirements": [],
+  "version": "0.1.4"
+}

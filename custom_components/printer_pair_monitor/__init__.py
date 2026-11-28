@@ -1,0 +1,116 @@
+"""Read-only per-device bridge for LayerPerch."""
+import asyncio
+import time
+from datetime import timedelta
+
+from aiohttp import web
+from homeassistant.components import camera, image, webhook
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
+
+from .model import normalize
+from .delivery import Delivery
+
+DOMAIN = "printer_pair_monitor"
+FIELDS = {"print_status", "print_progress", "remaining_time", "stage", "gcode_file",
+          "subtask_name", "start_time", "print_error", "camera", "p1p_camera"}
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+def discover(hass):
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    rows, cameras = [], {}
+    for entry in hass.config_entries.async_entries("bambu_lab"):
+        serial = entry.data.get("serial")
+        if not isinstance(serial, str) or not serial:
+            continue
+        if hasattr(devices, "async_get_device_by_identifier"):
+            device = devices.async_get_device_by_identifier(("bambu_lab", serial), entry.entry_id)
+        else:
+            device = devices.async_get_device(identifiers={("bambu_lab", serial)})
+        if device is None or device.disabled_by:
+            continue
+        mapped = {}
+        for entity in er.async_entries_for_device(entities, device.id):
+            if entity.platform != "bambu_lab" or entity.disabled_by:
+                continue
+            suffix = entity.unique_id.removeprefix(serial + "_")
+            if suffix in FIELDS and entity.unique_id == serial + "_" + suffix:
+                mapped[suffix] = entity.entity_id
+        def state(key):
+            return hass.states.get(mapped[key]) if key in mapped else None
+        values = {key: value.state for key in mapped if (value := state(key))}
+        duration = state("remaining_time")
+        status = state("print_status")
+        candidates = [mapped[key] for key in ("camera", "p1p_camera") if key in mapped]
+        available = next((eid for eid in candidates if (s := hass.states.get(eid)) and s.state != "unavailable"), None)
+        row = normalize(serial, device.name_by_user or device.name or device.model or "Printer", values,
+                        duration.attributes.get("unit_of_measurement") if duration else None,
+                        status.last_changed.timestamp() if status else 0, time.time(), bool(available))
+        rows.append(row)
+        if available:
+            cameras[row["id"]] = available
+    return rows, cameras
+
+
+async def async_setup_entry(hass, entry):
+    enabled = bool(entry.options.get("delivery_url") and entry.options.get("delivery_grant"))
+    delivery = Delivery(hass, entry, discover) if enabled else None
+    if delivery:
+        await delivery.load()
+        entry.async_on_unload(async_track_time_interval(hass, delivery.flush, timedelta(seconds=30)))
+    async def handle(hass, hook, request):
+        if request.content_length and request.content_length > 32768:
+            return web.Response(status=413)
+        try:
+            payload = await request.json()
+        except (ValueError, UnicodeError):
+            return web.Response(status=400)
+        rows, cameras = discover(hass)
+        if payload == {}:
+            return web.json_response({"printers": rows, "deliveryEnabled": enabled}, headers=NO_STORE)
+        if isinstance(payload, dict) and set(payload) == {"registration"} and delivery:
+            if payload["registration"] is None:
+                await delivery.clear()
+            elif not await delivery.register(payload["registration"]):
+                return web.Response(status=400)
+            return web.Response(status=204)
+        if not isinstance(payload, dict) or len(payload) != 1:
+            return web.Response(status=400)
+        operation, key = next(iter(payload.items()))
+        if operation not in {"camera", "stream"} or not isinstance(key, str) or key not in cameras:
+            return web.Response(status=404)
+        eid = cameras[key]
+        try:
+            async with asyncio.timeout(10):
+                if operation == "stream":
+                    if not eid.startswith("camera."):
+                        return web.Response(status=404)
+                    path = await camera.async_request_stream(hass, eid, "hls")
+                    return web.json_response({"path": path}, headers=NO_STORE)
+                provider = image if eid.startswith("image.") else camera
+                frame = await provider.async_get_image(hass, eid, timeout=8)
+                return web.Response(body=frame.content, content_type=frame.content_type, headers=NO_STORE)
+        except (HomeAssistantError, TimeoutError, KeyError):
+            return web.Response(status=503, headers=NO_STORE)
+    entry.async_on_unload(entry.add_update_listener(_reload))
+    webhook.async_register(hass, DOMAIN, entry.title, entry.data["hook"], handle,
+                           local_only=False, allowed_methods=["POST"])
+    return True
+
+
+async def async_unload_entry(hass, entry):
+    webhook.async_unregister(hass, entry.data["hook"])
+    return True
+
+
+async def _reload(hass, entry):
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_remove_entry(hass, entry):
+    await Store(hass, 1, "printer_pair_monitor." + entry.entry_id, private=True).async_remove()

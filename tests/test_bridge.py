@@ -1,0 +1,64 @@
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    from custom_components import printer_pair_monitor as bridge
+except ModuleNotFoundError as exc:
+    if exc.name != "homeassistant" and exc.name != "aiohttp":
+        raise
+    raise unittest.SkipTest("Home Assistant test runtime is required") from exc
+
+
+class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.hass = MagicMock()
+        self.entries = [NS(data={"serial": s}, entry_id=str(i)) for i, s in enumerate(("FIXTURE_A", "FIXTURE_B"))]
+        self.hass.config_entries.async_entries.return_value = self.entries
+        self.registry = MagicMock()
+        self.registry.async_get_device_by_identifier.side_effect = lambda identity, entry: NS(
+            id=entry, name_by_user=None, name="Same name", model="Printer", disabled_by=None)
+        self.entities = {}
+        self.states = {}
+        for entry in self.entries:
+            rows = []
+            for key, domain, state in [("print_status", "sensor", "running"), ("print_progress", "sensor", "0"),
+                                       ("remaining_time", "sensor", "1"), ("camera", "camera", "idle" if entry.entry_id == "0" else "unavailable"),
+                                       ("cover_image", "image", "2026-01-01")]:
+                eid = f"{domain}.renamed_{entry.entry_id}_{len(rows)}"
+                rows.append(NS(platform="bambu_lab", disabled_by=None, unique_id=entry.data["serial"]+"_"+key, entity_id=eid))
+                self.states[eid] = NS(state=state, attributes={"unit_of_measurement":"h"},
+                                      last_changed=NS(timestamp=lambda: 1.0))
+            self.entities[entry.entry_id]=rows
+        self.hass.states.get.side_effect = self.states.get
+        patches = [patch.object(bridge.dr, "async_get", return_value=self.registry),
+                   patch.object(bridge.er, "async_get"),
+                   patch.object(bridge.er, "async_entries_for_device", side_effect=lambda _, d: self.entities[d])]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    def test_registry_identity_renames_and_independent_camera_capability(self):
+        rows, cameras = bridge.discover(self.hass)
+        self.assertEqual([r["percent"] for r in rows], [0, 0])
+        self.assertEqual([r["minutes"] for r in rows], [60, 60])
+        self.assertNotEqual(rows[0]["id"],rows[1]["id"])
+        self.assertEqual([r["camera"] for r in rows], [True, False])
+        self.assertEqual(len(cameras), 1)
+
+    async def test_camera_timeout_is_bounded_and_other_printers_stay_visible(self):
+        with patch.object(bridge.webhook, "async_register") as register:
+            await bridge.async_setup_entry(self.hass, NS(title="test", data={"hook":"fixture"}, options={}, async_on_unload=MagicMock(), add_update_listener=MagicMock()))
+            handle = register.call_args.args[4]
+        async def call(body):
+            return await handle(self.hass, "fixture", NS(json=AsyncMock(return_value=body),content_length=100))
+        fleet = json.loads((await call({})).body)["printers"]
+        self.assertEqual((await call({"camera":fleet[1]["id"]})).status, 404)
+        with patch.object(bridge.camera, "async_get_image", new=AsyncMock(side_effect=TimeoutError)):
+            self.assertEqual((await call({"camera":fleet[0]["id"]})).status, 503)
+        self.assertEqual(len(json.loads((await call({})).body)["printers"]), 2)
+        self.assertEqual((await call({"camera":"arbitrary HA entity"})).status, 404)

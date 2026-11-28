@@ -1,0 +1,32 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add a viewing device",
+        "description": "Create a separate read-only link for each iPhone, iPad or Mac. Anyone holding the link can view configured printers and their cameras. Remove the device entry to revoke it.",
+        "data": {
+          "device": "Device name"
+        }
+      }
+    },
+    "create_entry": {
+      "device_ready": "Copy this private device link and paste it into LayerPerch on your viewing device.\n\n`{link}`\n\n{guidance}\n\nYou can find this link again under Configure.",
+      "https_needed": "Your viewing device is registered. {guidance}"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Connect this device",
+        "description": "Paste this private device link into LayerPerch.\n\n{link}\n\n{guidance}\n\nOptional operator staging: enter the HTTPS delivery address and device grant together to send selected printer names, status and Apple delivery tokens to the enrolled provider. Camera images and this device link stay out of delivery requests.",
+        "data": {
+          "delivery_url": "Managed delivery address (optional)",
+          "delivery_grant": "Private device grant (optional)"
+        }
+      }
+    },
+    "error": {
+      "invalid_delivery": "Enter the supplied HTTPS /v1/activity URL and its device grant, or clear both fields."
+    }
+  }
+}
