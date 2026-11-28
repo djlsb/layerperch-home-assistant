@@ -30,10 +30,13 @@ class CompatibleTests(unittest.TestCase):
                 device = NS(id="fake-registry-id", disabled_by=None, identifiers={(domain, "fixture")},
                             name="Workshop printer", name_by_user=None)
                 hass = MagicMock()
+                hass.config_entries.async_entries.side_effect = lambda provider: [NS(entry_id="test-entry")] if provider == domain else []
                 hass.states.get.side_effect = dict(zip(ids, [sensor("printing"), sensor("0", "%"),
                     sensor("0.5", "h"), sensor("idle"), sensor("idle")])).get
-                with patch.object(compatible.er, "async_entries_for_device", return_value=entries):
-                    rows, cameras = compatible.collect(hass, NS(devices={device.id: device}), None, None, [], {}, {})
+                registry = NS(devices={"unrelated": NS(id="other", disabled_by=None, identifiers={("foreign", "child", "identifier")}), device.id: device})
+                with patch("homeassistant.helpers.device_registry.async_entries_for_config_entry", return_value=[device]), \
+                        patch.object(compatible.er, "async_entries_for_device", return_value=entries):
+                    rows, cameras = compatible.collect(hass, registry, None, None, [], {}, {})
                 self.assertEqual((rows[0]["phase"], rows[0]["percent"], rows[0]["minutes"]), ("Printing", 0, 30))
                 self.assertEqual(list(cameras.values()), ["camera.chamber"])
 

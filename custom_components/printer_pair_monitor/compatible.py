@@ -3,7 +3,7 @@ from datetime import datetime
 import hashlib
 import time
 
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .model import job_filename, number
 
@@ -94,8 +94,14 @@ def collect(hass, devices, entities, viewer, rows, cameras, known):
     def identity(key):
         return hashlib.sha256(("home-assistant:" + key).encode()).hexdigest()
 
-    for device in devices.devices.values():
-        if device.disabled_by or device.id in known or not any(ns in PROVIDERS for ns, _ in device.identifiers):
+    provider_devices = (
+        device
+        for domain in sorted(PROVIDERS)
+        for entry in hass.config_entries.async_entries(domain)
+        for device in dr.async_entries_for_config_entry(devices, entry.entry_id)
+    )
+    for device in provider_devices:
+        if device.disabled_by or device.id in known:
             continue
         fields = auto_entities(er.async_entries_for_device(entities, device.id))
         if "status" not in fields:
