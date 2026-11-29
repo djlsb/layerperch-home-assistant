@@ -18,6 +18,8 @@ For access away from home, use Home Assistant Cloud, a reachable trusted HTTPS a
 
 For an operator-enrolled viewer, Home Assistant sends selected printers’ progress through Apple Push Notification service. The companion checks every 30 seconds and refreshes an unchanged active reading after one minute. iOS schedules presentation on the Lock Screen. In LayerPerch build 18 and later, enabling print alerts and allowing system notifications also enrolls that device for individual start, pause and finish notifications, including when its Live Activity has been dismissed. Home Assistant stores the enrolled tokens and checkpoints. The operator keeps the signing key on its provider.
 
+With companion 0.2.12 and iPhone build 26 or later, alerts can include the slicer task name and the printer’s reported pause reason or error code. Home Assistant remembers the active task for its finish alert and encrypts these details for the paired viewer before sending them. Printers that omit a title or cause still get the basic event alert.
+
 An administrator can run **LayerPerch: Check Live Activity delivery** to see the token registration and most recent Apple acceptance. **Test a printer notification** sends a labeled test to that phone while existing jobs continue.
 
 ### Print-finished alerts while LayerPerch is closed

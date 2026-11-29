@@ -5,7 +5,7 @@ import time
 
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from .model import number, task_name
+from .model import number, pause_reason, task_name
 
 PROVIDERS = {"snapmaker_u1", "moonraker"}
 SENSORS = {
@@ -84,6 +84,10 @@ def job_row(hass, identity, name, fields):
     if phase in {"Printing", "Preparing", "Paused", "Fault pause"} and (task := states.get("task")):
         if current := task_name(task.state):
             row["taskName"] = current
+    if phase in {"Paused", "Fault pause", "Stopped"}:
+        error = states.get("error")
+        if error and error.state == "on" and (reason := pause_reason(error.attributes)):
+            row["pauseReason"] = reason
     return row, eid
 
 
@@ -135,6 +139,8 @@ def collect(hass, devices, entities, viewer, rows, cameras, known):
                 previous["minutes"] = mapped["minutes"]
             if previous["phase"] in {"Paused", "Manual pause", "G-code pause"} and mapped["phase"] == "Fault pause":
                 previous["printError"] = True
+            if "pauseReason" in mapped:
+                previous["pauseReason"] = mapped["pauseReason"]
             if "camera" not in fields:
                 continue
             previous["camera"] = bool(camera)

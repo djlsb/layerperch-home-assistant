@@ -1,5 +1,7 @@
 """Plan bounded ActivityKit updates for one enrolled viewer."""
 import asyncio
+import base64
+import os
 import hashlib
 import hmac
 import json
@@ -7,6 +9,7 @@ import re
 import time
 import uuid
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from aiohttp import ClientError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
@@ -52,6 +55,18 @@ def groups(rows, registration):
     return visible, desired
 
 
+def seal_notice(hook, notice, task, reason):
+    text = " · ".join(value for value in (task, reason) if value)
+    if not text:
+        return
+    viewer_key = hmac.digest(hook.encode("ascii"), b"LayerPerch camera thumbnail v1", "sha256")
+    key = hmac.digest(viewer_key, b"LayerPerch notification detail v1", "sha256")
+    aad = f"LayerPerch notice v1:{notice['printer']}:{notice['id']}:{notice['phase']}".encode()
+    nonce = os.urandom(12)
+    cipher = AESGCM(key).encrypt(nonce, text[:400].encode(), aad)
+    notice["detail"] = base64.b64encode(nonce + cipher).decode("ascii")
+
+
 class Delivery:
     def __init__(self, hass, entry, snapshot):
         self.hass, self.entry, self.snapshot = hass, entry, snapshot
@@ -95,6 +110,7 @@ class Delivery:
                        minutes=0 if finished else 2, phase="Done" if finished else "Printing")
             row.pop("taskName", None)
             row.pop("printError", None)
+            row.pop("pauseReason", None)
             result.append(row)
         return result
 
@@ -163,19 +179,33 @@ class Delivery:
         # Separate from ActivityKit. A dismissed card must not disable job alerts.
         tracked = self.record.get("job_phases", {})
         phases = {}
+        old_tasks = self.record.get("job_tasks", {})
+        tasks = {}
         pending = []
         enabled = device.get("alerts") and device.get("notification")
         selected = {row["id"] for row in visible}
         if enabled:
-            pending = [v for v in self.record.get("pending_notices", [])
+            pending = [dict(v) for v in self.record.get("pending_notices", [])
                        if v["printer"] in selected and now - v["at"] < 3600]
+        # A printer can enter Preparing one sample before its slicer title arrives.
+        # Give that start one sample, without holding up other printers' alerts.
+        by_id = {row["id"]: row for row in visible}
+        for notice in pending:
+            if notice.pop("awaiting_task", False):
+                row = by_id.get(notice["printer"], {})
+                if row.get("phase") in ACTIVE and row.get("taskName"):
+                    seal_notice(self.entry.data["hook"], notice, row["taskName"], None)
         for row in visible:
             key, phase = row["id"], row["phase"]
             old = tracked.get(key)
             if phase in {"Offline", "Status unknown"}:
                 if old: phases[key] = old
+                if key in old_tasks: tasks[key] = old_tasks[key]
                 continue
             phases[key] = phase
+            task = row.get("taskName") or (old_tasks.get(key) if old in ACTIVE else None)
+            if enabled and phase in ACTIVE and task:
+                tasks[key] = task
             if not enabled or old is None or old == phase:
                 continue
             if old not in ACTIVE and phase in ACTIVE:
@@ -184,12 +214,19 @@ class Delivery:
                 event = phase
             else:
                 continue
-            pending.append({"id": uuid.uuid4().hex, "at": now, "name": row["name"], "printer": key, "phase": event})
-        if phases != tracked or pending != self.record.get("pending_notices", []):
-            self.record.update(job_phases=phases, pending_notices=pending)
+            notice = {"id": uuid.uuid4().hex, "at": now, "name": row["name"], "printer": key, "phase": event}
+            reason = row.get("pauseReason") if event != "Started" else None
+            if task or reason:
+                seal_notice(self.entry.data["hook"], notice, task, reason)
+            elif event == "Started":
+                notice["awaiting_task"] = True
+            pending.append(notice)
+        if phases != tracked or tasks != old_tasks or pending != self.record.get("pending_notices", []):
+            self.record.update(job_phases=phases, job_tasks=tasks, pending_notices=pending)
             await self.store.async_save(self.record)
-        while pending:
-            notice = pending[0]
+        for notice in list(pending):
+            if notice.get("awaiting_task"):
+                continue
             code = await self.post(session, {"event": "notification", "token": device["notification"],
                                              "notice": notice})
             self.last_notice_result = {"phase": notice["phase"], "at": now, "http_status": code}
@@ -197,11 +234,13 @@ class Delivery:
                 device.pop("notification", None)
                 pending.clear()
             elif code == 204:
-                pending.pop(0)
+                pending.remove(notice)
             else:
                 break
             self.record["pending_notices"] = pending
             await self.store.async_save(self.record)
+            if code == 410:
+                break
 
     async def flush(self, _=None):
         async with self.lock:
@@ -247,7 +286,7 @@ class Delivery:
                 terminal = [r for r in monitored if r["phase"] in FINISHED]
                 recent = [r for r in terminal if now - finished_at.get(r["id"], 0) < 300]
                 values = (current + recent[:max(0, 3-len(current))]) if current else terminal
-                state = {"printers": [{k: v for k, v in row.items() if k not in {"taskName", "jobFile"}} for row in values[:3]],
+                state = {"printers": [{k: v for k, v in row.items() if k not in {"taskName", "jobFile", "pauseReason"}} for row in values[:3]],
                          "additional": max(0, len(current)-3)}
                 photo_times = []
                 for row in state["printers"]:

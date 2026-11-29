@@ -81,3 +81,13 @@ class JobTests(unittest.TestCase):
         self.assertEqual(model.identifier(" abc "), model.identifier("ABC"))
         self.assertNotEqual(model.identifier("ABC"), model.identifier("DEF"))
         self.assertFalse(self.row()["camera"])
+
+    def test_only_current_reported_pause_diagnostics_are_used(self):
+        attrs = {"error":"Filament ran out", "code":"0700_8000"}
+        self.assertEqual(self.row("pause", print_error="on", error_attributes=attrs)["pauseReason"],
+                         "Filament ran out (0700_8000)")
+        self.assertEqual(self.row("pause", print_error="on", error_attributes={"code":attrs["code"]})["pauseReason"],
+                         "Error 0700_8000")
+        self.assertEqual(self.row("pause", stage="paused_nozzle_clog", print_error="off",
+                                  error_attributes=attrs)["pauseReason"], "Nozzle clog")
+        self.assertNotIn("pauseReason", self.row("pause", print_error="off", error_attributes=attrs))

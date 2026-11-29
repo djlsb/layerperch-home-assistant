@@ -37,7 +37,7 @@ class ErrorUpdateTests(unittest.IsolatedAsyncioTestCase):
         start, alert = "11"*32, "22"*32
         registered = dict(reg(), start=start, alerts=True, notification=alert)
         with patch.object(delivery, "Store"):
-            worker = delivery.Delivery(MagicMock(), SimpleNamespace(entry_id="fixture"), None)
+            worker = delivery.Delivery(MagicMock(), SimpleNamespace(entry_id="fixture", data={"hook": "7"*64}), None)
             worker.store.async_save = AsyncMock()
             partial = dict(reg(), start=start, alerts=True, updates={"combined": "33"*32})
             await worker.register(registered)
@@ -114,7 +114,7 @@ class ErrorUpdateTests(unittest.IsolatedAsyncioTestCase):
         def digest(token):
             return hashlib.sha256(bytes.fromhex(token)).hexdigest()
         with patch.object(delivery, "Store"):
-            worker = delivery.Delivery(MagicMock(), SimpleNamespace(entry_id="fixture"), None)
+            worker = delivery.Delivery(MagicMock(), SimpleNamespace(entry_id="fixture", data={"hook": "7"*64}), None)
             worker.store.async_save = AsyncMock()
             worker.store.async_remove = AsyncMock()
             for token in (token1, token2):
@@ -126,9 +126,9 @@ class ErrorUpdateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_alerts_without_an_activity_and_retry(self):
         device = dict(reg(), alerts=True, notification="55"*32)
-        rows = [dict(id=key,name=key[:1],phase="Idle") for key in (A,B)]
+        rows = [dict(id=key,name=key[:1],phase="Idle",taskName="Fixture") for key in (A,B)]
         with patch.object(delivery, "Store"):
-            worker = delivery.Delivery(MagicMock(), SimpleNamespace(entry_id="fixture"), None)
+            worker = delivery.Delivery(MagicMock(), SimpleNamespace(entry_id="fixture", data={"hook": "7"*64}), None)
             worker.store.async_save = AsyncMock()
             worker.post = AsyncMock(return_value=204)
             await worker.register(device)
@@ -155,3 +155,46 @@ class ErrorUpdateTests(unittest.IsolatedAsyncioTestCase):
                              [("a","Started"),("b","Started"),("a","Done"),("a","Done"),("b","Done")])
             self.assertEqual(notices[2]["id"],notices[3]["id"])
             self.assertEqual(worker.record["pending_notices"],[])
+
+    async def test_late_title_pause_reason_finish_and_next_unnamed_job(self):
+        import base64
+        import hmac
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        hook = "7" * 64
+        device = dict(reg(), alerts=True, notification="55"*32)
+        row = dict(id=A, name="Workshop", phase="Idle")
+        with patch.object(delivery, "Store"):
+            worker = delivery.Delivery(MagicMock(), SimpleNamespace(entry_id="sample", data={"hook":hook}), None)
+        worker.store.async_save = AsyncMock()
+        worker.post = AsyncMock(return_value=204)
+
+        async def sample(when, phase, **fields):
+            await worker.notify_jobs(None, device, [dict(row, phase=phase, **fields)], when)
+
+        await sample(1, "Idle")
+        await sample(2, "Preparing")
+        worker.post.assert_not_awaited()
+        await sample(3, "Printing", taskName="Gear case")
+        await sample(4, "Fault pause", pauseReason="Filament ran out")
+        await sample(5, "Offline")
+        worker.post.return_value = 503
+        await sample(6, "Stopped")
+        worker.post.return_value = 204
+        await sample(7, "Stopped")
+        await sample(8, "Printing")
+        await sample(9, "Printing")
+        await sample(10, "Done")
+
+        notices = [c.args[1]["notice"] for c in worker.post.await_args_list]
+        self.assertEqual([n["phase"] for n in notices], ["Started","Fault pause","Stopped","Stopped","Started","Done"])
+        viewer = hmac.digest(hook.encode(), b"LayerPerch camera thumbnail v1", "sha256")
+        box = AESGCM(hmac.digest(viewer, b"LayerPerch notification detail v1", "sha256"))
+        for n, expected in zip(notices, ["Gear case", "Gear case · Filament ran out", "Gear case"]):
+            blob = base64.b64decode(n["detail"])
+            aad = f"LayerPerch notice v1:{n['printer']}:{n['id']}:{n['phase']}".encode()
+            self.assertEqual(box.decrypt(blob[:12], blob[12:], aad).decode(), expected)
+        self.assertEqual(notices[2], notices[3])
+        self.assertNotIn("detail", notices[4])
+        self.assertNotIn("detail", notices[5])
+        self.assertNotIn("Gear case", str(notices))

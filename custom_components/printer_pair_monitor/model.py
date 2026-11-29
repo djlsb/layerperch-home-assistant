@@ -32,6 +32,22 @@ def task_name(value):
     return name[:160] if name.lower() not in UNKNOWN | {"none", "null", "n/a"} else None
 
 
+def pause_reason(attributes, stage=""):
+    detail = task_name(attributes.get("error"))
+    code = attributes.get("code")
+    if isinstance(code, str) and re.fullmatch(r"[A-Fa-f0-9]{4}(?:[_-]?[A-Fa-f0-9]{4}){1,3}", code):
+        return f"{detail} ({code})" if detail else f"Error {code}"
+    if detail:
+        return detail
+    if stage == "paused_user":
+        return "Paused by user"
+    if stage == "paused_user_gcode":
+        return "Pause requested by G-code"
+    if stage.startswith("paused_") and stage not in {"paused_unknown", "paused_other"}:
+        return stage.removeprefix("paused_").replace("_", " ").capitalize()[:160]
+    return None
+
+
 def normalize(serial, name, values, unit, changed, now, camera=False):
     status = values.get("print_status", "")
     phase = PHASES.get(status, "Status unknown")
@@ -75,4 +91,8 @@ def normalize(serial, name, values, unit, changed, now, camera=False):
             row["taskName"] = current
     if phase in {"Manual pause", "G-code pause"} and values.get("print_error") == "on":
         row["printError"] = True
+    if phase in {"Fault pause", "Manual pause", "G-code pause", "Paused", "Stopped"}:
+        attrs = values.get("error_attributes", {}) if values.get("print_error") == "on" else {}
+        if cause := pause_reason(attrs, stage if phase != "Stopped" else ""):
+            row["pauseReason"] = cause
     return row

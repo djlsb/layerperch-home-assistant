@@ -54,6 +54,8 @@ def discover(hass, viewer=None):
         def state(key):
             return hass.states.get(mapped[key]) if key in mapped else None
         values = {key: value.state for key in mapped if (value := state(key))}
+        if error := state("print_error"):
+            values["error_attributes"] = error.attributes
         duration = state("remaining_time")
         status = state("print_status")
         candidates = [mapped[key] for key in ("camera", "p1p_camera") if key in mapped]
