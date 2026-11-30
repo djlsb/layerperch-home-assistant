@@ -255,3 +255,42 @@ class ErrorUpdateTests(unittest.IsolatedAsyncioTestCase):
             now.return_value += delivery.ACTIVITY_LIFETIME
             await worker.flush()  # a long-running group can outlive its card
             self.assertEqual(worker.post.await_count, 6)
+
+    async def test_long_print_retires_old_card_before_starting_its_replacement(self):
+        rows = [dict(id=A, name="Bench", phase="Fault pause", percent=66, minutes=160, camera=False)]
+        old_token, new_token = "11"*32, "33"*32
+        device = dict(reg(), start="22"*32, updates={"combined": old_token})
+        with patch.object(delivery, "Store"), patch.object(delivery, "async_get_clientsession"), patch.object(delivery.time, "time") as now:
+            worker = delivery.Delivery(MagicMock(), SimpleNamespace(entry_id="fixture", options={}), lambda hass: (rows, {}))
+            worker.store.async_save = AsyncMock()
+            worker.post = AsyncMock(return_value=204)
+            now.return_value = 10000
+            await worker.register(dict(device))
+            await worker.flush()
+            now.return_value += delivery.RENEW_AFTER - 60
+            rows[0].update(phase="Printing", percent=70)
+            rows.append(dict(id=B, name="Studio", phase="Printing", percent=13, minutes=190, camera=False))
+            await worker.flush()
+            now.return_value += 60
+            worker.post.return_value = 503
+            await worker.flush()
+            self.assertEqual(worker.record["device"]["updates"], {"combined":old_token})
+            self.assertEqual(worker.post.await_args.args[1]["event"], "end")
+            worker.post.side_effect = [204,503]
+            await worker.flush()
+            end, start = [c.args[1] for c in worker.post.await_args_list[-2:]]
+            self.assertEqual((end["event"],end["discard"],end["token"]), ("end",True,old_token))
+            self.assertEqual((start["event"],start["renewal"],start["token"]), ("start",True,device["start"]))
+            self.assertFalse(start["alert"])
+            self.assertEqual(sorted(r["percent"] for r in start["state"]["printers"]), [13,70])
+            worker.post.side_effect = None
+            worker.post.return_value = 204
+            await worker.register(device)  # A late phone callback may still name the retired card.
+            self.assertFalse(worker.record["device"]["updates"])
+            await worker.flush()
+            self.assertTrue(worker.post.await_args.args[1]["renewal"])
+            await worker.register(dict(device, updates={"combined":new_token}))
+            await worker.flush()
+            self.assertEqual((worker.post.await_args.args[1]["event"],worker.post.await_args.args[1]["token"]),
+                             ("update",new_token))
+            self.assertEqual(worker.record["sent"]["combined"]["started_at"], now.return_value)

@@ -19,6 +19,7 @@ from .previews import Previews
 ACTIVE = {"Printing", "Preparing", "Calibrating", "Paused", "Manual pause", "G-code pause", "Fault pause"}
 FINISHED = {"Done", "Stopped", "Calibrated"}
 ACTIVITY_LIFETIME = 8 * 60 * 60
+RENEW_AFTER = ACTIVITY_LIFETIME - 15 * 60
 ID = re.compile(r"[a-f0-9]{64}")
 TOKEN = re.compile(r"(?:[a-fA-F0-9]{2}){16,256}")
 
@@ -124,6 +125,12 @@ class Delivery:
             return False
         async with self.lock:
             previous = self.record.get("device", {})
+            retired = self.record.get("retired_updates", {})
+            if retired:
+                registration = dict(registration, updates={
+                    group: token for group, token in registration["updates"].items()
+                    if hashlib.sha256(bytes.fromhex(token)).hexdigest() != retired.get(group)
+                })
             # ActivityKit can wake the app before ordinary APNs registration finishes.
             # Retain the existing alert destination only for the same identified phone.
             if (registration["alerts"] and "notification" not in registration
@@ -279,6 +286,22 @@ class Delivery:
                 current = desired.get(group, [])
                 update = device["updates"].get(group)
                 previous = memo.get(group, {})
+                # End the old card while its update token still works. Otherwise iOS
+                # can retain its final progress above a replacement for hours.
+                started_at = previous.get("started_at", now) if previous.get("event") in {"start", "update"} else now
+                if (current and update and device.get("start") and previous.get("event") == "update"
+                        and now - started_at >= RENEW_AFTER):
+                    retirement = {"token": update, "event": "end", "group": group,
+                                  "state": {"printers": [], "additional": 0}, "discard": True}
+                    code = await self.post(session, retirement)
+                    if code not in {204, 410}:
+                        continue  # Retry retirement before creating another card.
+                    retired = self.record.setdefault("retired_updates", {})
+                    retired[group] = hashlib.sha256(bytes.fromhex(update)).hexdigest()
+                    device["updates"].pop(group, None)
+                    previous = memo[group] = {"event": "renew", "at": now}
+                    await self.store.async_save(self.record)
+                    update = None
                 if update and previous.get("event") == "end" and previous.get("token") == update:
                     if not current:
                         continue
@@ -339,8 +362,11 @@ class Delivery:
                     age = now - previous.get("at", 0)
                     if previous.get("signature") == signature and event == previous.get("event") and age < 60 and not transition:
                         continue
-                code = await self.post(session, {"token": token, "event": event, "group": group,
-                                                 "state": state, "alert": alert, "notices": notices, "transition": transition})
+                payload = {"token": token, "event": event, "group": group, "state": state,
+                           "alert": alert, "notices": notices, "transition": transition}
+                if event == "start" and previous.get("event") == "renew":
+                    payload["renewal"] = True
+                code = await self.post(session, payload)
                 self.last_result = {"event": event, "http_status": code, "at": now,
                                     "photo_times": photo_times,
                                     "display": [{"phase": r["phase"], "percent": r["percent"]} for r in values[:3]]}
@@ -352,7 +378,8 @@ class Delivery:
                 elif code == 204:
                     if event == "end":
                         device["updates"].pop(group, None)
-                    memo[group] = {"token": token, "event": event, "signature": signature, "at": now, "phases": phases, "zero_ids": zero_ids, "finished_at": {r["id"]: finished_at[r["id"]] for r in recent}}
+                    memo[group] = {"token": token, "event": event, "signature": signature, "at": now,
+                                   "started_at": started_at if event == "update" else now, "phases": phases, "zero_ids": zero_ids, "finished_at": {r["id"]: finished_at[r["id"]] for r in recent}}
                 else:
                     break
                 await self.store.async_save(self.record)
