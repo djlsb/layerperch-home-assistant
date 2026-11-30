@@ -18,6 +18,7 @@ from .previews import Previews
 
 ACTIVE = {"Printing", "Preparing", "Calibrating", "Paused", "Manual pause", "G-code pause", "Fault pause"}
 FINISHED = {"Done", "Stopped", "Calibrated"}
+ACTIVITY_LIFETIME = 8 * 60 * 60
 ID = re.compile(r"[a-f0-9]{64}")
 TOKEN = re.compile(r"(?:[a-fA-F0-9]{2}){16,256}")
 
@@ -254,8 +255,24 @@ class Delivery:
                 self.previews.select({r["id"]: cameras[r["id"]] for rows in desired.values() for r in rows[:3]
                                       if r.get("camera") and r["id"] in cameras})
             memo = self.record.setdefault("sent", {})
-            for group in set(memo) - (set(desired) | set(device["updates"])):
+            # Keep the accepted start through a telemetry outage, but permit the next
+            # session after a confirmed end or a change in the viewer's selection.
+            inactive = set(memo) - (set(desired) | set(device["updates"]))
+            removed = False
+            for group in inactive:
+                expected_group = (group == "combined") == (device["layout"] == "combined")
+                previous_phases = memo[group].get("phases", {})
+                uncertain_ids = {key for key in device["order"]
+                                 if previous_phases.get(key) in ACTIVE and (group == "combined" or key == group)}
+                for row in visible:
+                    if row["phase"] not in {"Offline", "Status unknown"}:
+                        uncertain_ids.discard(row["id"])
+                if expected_group and uncertain_ids:
+                    continue
                 del memo[group]
+                removed = True
+            if removed:
+                await self.store.async_save(self.record)
             session = async_get_clientsession(self.hass)
             await self.notify_jobs(session, device, visible, now)
             for group in list(dict.fromkeys([*device["updates"], *desired])):
@@ -311,12 +328,15 @@ class Delivery:
                 notices = [{"name": r["name"], "phase": r["phase"]} for r in changed[:3]] if alert else []
                 if alert and starts:
                     notices = (notices + [{"name": r["name"], "phase": "Started"} for r in starts])[:3]
+                # APNs accepted the start. Another start makes another physical card.
+                # Token rotation and a delayed update-token callback do not end it.
+                if (event == "start" and previous.get("event") == "start"
+                        and now - previous["at"] < ACTIVITY_LIFETIME):
+                    continue
                 if same_token:
                     if event == "end" and previous.get("event") == "end":
                         continue
                     age = now - previous.get("at", 0)
-                    if event == "start" and age < 900:
-                        continue
                     if previous.get("signature") == signature and event == previous.get("event") and age < 60 and not transition:
                         continue
                 code = await self.post(session, {"token": token, "event": event, "group": group,

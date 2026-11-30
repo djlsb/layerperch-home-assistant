@@ -222,3 +222,36 @@ class ErrorUpdateTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([p["transition"] for p in pushes], [True, True, True, False])
             self.assertEqual([r["percent"] for r in pushes[2]["state"]["printers"]], [0,80])
             self.assertFalse(any(p["alert"] for p in pushes))
+
+    async def test_accepted_start_waits_for_the_card_token(self):
+        rows = [dict(id=k, name=k[0], phase="Printing", percent=1, minutes=30, camera=False) for k in (A, B)]
+        device = dict(reg(), start="12"*32)
+        with patch.object(delivery, "Store"), patch.object(delivery, "async_get_clientsession"), patch.object(delivery.time, "time") as now:
+            worker = delivery.Delivery(MagicMock(), SimpleNamespace(entry_id="fixture", options={}), lambda hass: (rows, {}))
+            worker.store.async_save = AsyncMock()
+            worker.post = AsyncMock(return_value=503)
+            await worker.register(device)
+            now.return_value = 1000
+            await worker.flush()
+            worker.post.return_value = 204
+            await worker.flush()  # retry a rejected start
+            device["start"] = "56"*32
+            now.return_value += 7200
+            await worker.flush()  # no repeat after two hours or a token rotation
+            rows[0]["phase"] = rows[1]["phase"] = "Offline"
+            await worker.flush()
+            rows[0]["phase"] = "Printing"
+            await worker.flush()
+            self.assertEqual(worker.post.await_count, 2)
+            device["updates"] = {"combined":"34"*32}
+            await worker.flush()
+            self.assertEqual(worker.post.await_args.args[1]["event"], "update")
+            rows[0]["phase"] = rows[1]["phase"] = "Done"
+            await worker.flush()
+            self.assertEqual(worker.post.await_args.args[1]["event"], "end")
+            rows[0]["phase"] = "Printing"
+            await worker.flush()
+            self.assertEqual(worker.post.await_args.args[1]["event"], "start")
+            now.return_value += delivery.ACTIVITY_LIFETIME
+            await worker.flush()  # a long-running group can outlive its card
+            self.assertEqual(worker.post.await_count, 6)
