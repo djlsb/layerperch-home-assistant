@@ -299,21 +299,28 @@ class Delivery:
                 signature = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
                 # Older viewers receive transitions on the existing card.
                 starts = [r for r in current if previous.get("phases", {}).get(r["id"]) in FINISHED | {"Idle"}]
+                # Give a new print immediate delivery even on an existing combined card
+                # with separate notification alerts. A rapid restart can skip idle entirely.
+                zero_ids = [r["id"] for r in current if r.get("percent") == 0]
+                previous_zero = previous.get("zero_ids", [])
+                enters_zero = any(key not in previous_zero for key in zero_ids)
+                same_token = previous.get("token") == token
+                needs_baseline = not same_token or "zero_ids" not in previous
+                transition = bool(needs_baseline or starts or changed or enters_zero)
                 alert = device["alerts"] and not device.get("notification") and bool(changed or starts)
                 notices = [{"name": r["name"], "phase": r["phase"]} for r in changed[:3]] if alert else []
                 if alert and starts:
                     notices = (notices + [{"name": r["name"], "phase": "Started"} for r in starts])[:3]
-                same_token = previous.get("token") == token
                 if same_token:
                     if event == "end" and previous.get("event") == "end":
                         continue
                     age = now - previous.get("at", 0)
                     if event == "start" and age < 900:
                         continue
-                    if previous.get("signature") == signature and event == previous.get("event") and age < 60 and not alert:
+                    if previous.get("signature") == signature and event == previous.get("event") and age < 60 and not transition:
                         continue
                 code = await self.post(session, {"token": token, "event": event, "group": group,
-                                                 "state": state, "alert": alert, "notices": notices})
+                                                 "state": state, "alert": alert, "notices": notices, "transition": transition})
                 self.last_result = {"event": event, "http_status": code, "at": now,
                                     "photo_times": photo_times,
                                     "display": [{"phase": r["phase"], "percent": r["percent"]} for r in values[:3]]}
@@ -325,7 +332,7 @@ class Delivery:
                 elif code == 204:
                     if event == "end":
                         device["updates"].pop(group, None)
-                    memo[group] = {"token": token, "event": event, "signature": signature, "at": now, "phases": phases, "finished_at": {r["id"]: finished_at[r["id"]] for r in recent}}
+                    memo[group] = {"token": token, "event": event, "signature": signature, "at": now, "phases": phases, "zero_ids": zero_ids, "finished_at": {r["id"]: finished_at[r["id"]] for r in recent}}
                 else:
                     break
                 await self.store.async_save(self.record)
