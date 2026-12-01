@@ -1,3 +1,4 @@
+import io
 import json
 from pathlib import Path
 import sys
@@ -63,6 +64,34 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await call({"camera":fleet[0]["id"]})).status, 503)
         self.assertEqual(len(json.loads((await call({})).body)["printers"]), 2)
         self.assertEqual((await call({"camera":"arbitrary HA entity"})).status, 404)
+
+    async def test_thumbnail_returns_only_a_small_jpeg(self):
+        from PIL import Image
+        with patch.object(bridge.webhook, "async_register") as register:
+            await bridge.async_setup_entry(self.hass, NS(title="test", data={"hook":"fixture"}, options={},
+                async_on_unload=MagicMock(), add_update_listener=MagicMock()))
+            handle = register.call_args.args[4]
+        async def call(body):
+            return await handle(self.hass, "fixture", NS(json=AsyncMock(return_value=body), content_length=80))
+        fleet = json.loads((await call({})).body)
+        self.assertTrue(fleet["thumbnail"])
+        key = fleet["printers"][0]["id"]
+        source = io.BytesIO()
+        Image.effect_noise((1920, 1080), 115).convert("RGB").save(source, "JPEG", quality=96)
+        frame = NS(content=source.getvalue(), content_type="image/jpeg")
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda fn, arg: fn(arg))
+        with patch.object(bridge.camera, "async_get_image", new=AsyncMock(return_value=frame)):
+            original = await call({"camera": key})
+            self.assertEqual(original.body, frame.content)
+            thumb = await call({"thumbnail": key})
+            self.assertEqual(thumb.content_type, "image/jpeg")
+            self.assertLessEqual(len(thumb.body), 12*1024)
+            with Image.open(io.BytesIO(thumb.body)) as image:
+                self.assertEqual(image.format, "JPEG")
+                self.assertLessEqual(max(image.size), 240)
+            frame.content = b"unreadable source"
+            self.assertEqual((await call({"thumbnail": key})).status, 503)
+            self.assertEqual((await call({"thumbnail": "unknown"})).status, 404)
 
     async def test_bambu_stream_uses_arrival_timestamps_even_after_a_snapshot(self):
         entity = NS(stream_options={}, stream=NS(pyav_options={}))

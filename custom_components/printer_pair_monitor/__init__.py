@@ -18,6 +18,7 @@ from homeassistant.helpers.storage import Store
 
 from .compatible import collect
 from .model import normalize
+from .previews import widget_thumbnail
 from .realtime import ViewerRTC
 from .delivery import Delivery, verification_hook
 
@@ -154,7 +155,7 @@ async def async_setup_entry(hass, entry):
             # Older apps read the optional title from jobFile.
             payload_rows = [dict(row, jobFile=row["taskName"]) if "taskName" in row else row for row in rows]
             return web.json_response({"printers": payload_rows, "deliveryEnabled": enabled, "jobNotifications": enabled,
-                                      "encryptedPreviews": bool(delivery and delivery.previews), "cameraProxy": True, "webRTC": True}, headers=NO_STORE)
+                                      "thumbnail": True, "encryptedPreviews": bool(delivery and delivery.previews), "cameraProxy": True, "webRTC": True}, headers=NO_STORE)
         if isinstance(payload, dict) and set(payload) == {"registration"} and delivery:
             if payload["registration"] is None:
                 await delivery.clear()
@@ -172,7 +173,7 @@ async def async_setup_entry(hass, entry):
                 return web.Response(status=error.status, headers=NO_STORE)
             except HomeAssistantError:
                 return web.Response(status=503, headers=NO_STORE)
-        if operation not in {"camera", "stream", "snapshot"} or not isinstance(key, str) or key not in cameras:
+        if operation not in {"camera", "stream", "snapshot", "thumbnail"} or not isinstance(key, str) or key not in cameras:
             return web.Response(status=404)
         eid = cameras[key]
         if operation == "snapshot":
@@ -195,6 +196,11 @@ async def async_setup_entry(hass, entry):
                     return web.json_response({"path": path}, headers=NO_STORE)
                 provider = image if eid.startswith("image.") else camera
                 frame = await provider.async_get_image(hass, eid, timeout=15)
+                if operation == "thumbnail":
+                    thumb = await hass.async_add_executor_job(widget_thumbnail, frame.content)
+                    if thumb is None:
+                        return web.Response(status=503, headers=NO_STORE)
+                    return web.Response(body=thumb, content_type="image/jpeg", headers=NO_STORE)
                 return web.Response(body=frame.content, content_type=frame.content_type, headers=NO_STORE)
         except (HomeAssistantError, TimeoutError, KeyError):
             return web.Response(status=503, headers=NO_STORE)

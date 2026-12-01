@@ -13,6 +13,23 @@ from homeassistant.components import camera, image
 from homeassistant.exceptions import HomeAssistantError
 
 
+def widget_thumbnail(content):
+    """Bound both image dimensions and transfer size before a still leaves HA."""
+    try:
+        with Image.open(io.BytesIO(content)) as source:
+            source.thumbnail((240, 240))
+            frame = ImageOps.exif_transpose(source).convert("RGB")
+        for edge, quality in ((240, 65), (160, 48), (96, 36)):
+            frame.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+            output = io.BytesIO()
+            frame.save(output, "JPEG", quality=quality)
+            if output.tell() <= 12 * 1024:
+                return output.getvalue()
+    except (OSError, ValueError, Image.DecompressionBombError):
+        pass
+    return None
+
+
 def seal_frame(hook, printer, content, received, previous_digest):
     digest = hashlib.sha256(content).digest()
     if digest == previous_digest:
