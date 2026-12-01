@@ -199,6 +199,48 @@ class ErrorUpdateTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("detail", notices[5])
         self.assertNotIn("Gear case", str(notices))
 
+    async def test_hour_of_changing_estimates_and_photos_and_immediate_resume(self):
+        row = dict(id=A, name="Studio", phase="Printing", percent=10, minutes=121, camera=True)
+        with patch.object(delivery, "Store"), patch.object(delivery, "async_get_clientsession"):
+            worker = delivery.Delivery(MagicMock(), SimpleNamespace(entry_id="sample"), lambda hass: ([row], {}))
+            worker.store.async_save = AsyncMock()
+            worker.post = AsyncMock(return_value=204)
+            worker.previews = MagicMock()
+            worker.record["device"] = dict(reg(), updates={"combined": "11"*32})
+            for tick in range(120):
+                at = 10000 + 30*tick
+                worker.previews.frames = {A: ("digest", at, str(tick))}
+                row.update(percent=10+tick//2, minutes=121-tick)
+                with patch.object(delivery.time, "time", return_value=at):
+                    await worker.flush()
+            pushes = [c.args[1] for c in worker.post.await_args_list]
+            self.assertEqual(len(pushes), 60)
+            self.assertEqual([p["state"]["printers"][0]["sealedPreview"] for p in pushes],
+                             [str(i) for i in range(0, 120, 2)])
+            self.assertEqual(sum(p["transition"] for p in pushes), 1)
+            with patch.object(delivery.time, "time", return_value=at+1):
+                for phase in ("Fault pause", "Printing"):
+                    row["phase"] = phase
+                    await worker.flush()
+                    self.assertTrue(worker.post.await_args.args[1]["transition"])
+            self.assertEqual(worker.post.await_count, 62)
+
+    async def test_expired_start_not_replayed_and_other_printer_can_deliver(self):
+        rows = [dict(id=k, name=k[:1], phase="Idle", taskName="Fixture") for k in (A, B)]
+        device = dict(reg(), alerts=True, notification="11"*32)
+        with patch.object(delivery, "Store"):
+            worker = delivery.Delivery(MagicMock(), SimpleNamespace(entry_id="fixture", data={"hook": A}), None)
+            worker.store.async_save = AsyncMock()
+            worker.post = AsyncMock(side_effect=[503, 204])
+            await worker.notify_jobs(None, device, rows, 100)
+            for row in rows:
+                row["phase"] = "Printing"
+            await worker.notify_jobs(None, device, rows, 130)
+            self.assertEqual([p["printer"] for p in worker.record["pending_notices"]], [A])
+            await worker.notify_jobs(None, device, rows, 311)
+            self.assertEqual(worker.record["pending_notices"], [])
+            self.assertEqual(worker.post.await_count, 2)
+
     async def test_restart_at_zero_uses_priority_once_and_retries_on_failure(self):
         rows = [dict(id=key, name=name, phase="Printing", percent=p, minutes=60, camera=False)
                 for key, name, p in [(A, "Workshop", 45), (B, "Studio", 28)]]
@@ -219,7 +261,7 @@ class ErrorUpdateTests(unittest.IsolatedAsyncioTestCase):
             rows[1]["percent"] = 81
             await worker.flush()
             pushes = [c.args[1] for c in worker.post.await_args_list]
-            self.assertEqual([p["transition"] for p in pushes], [True, True, True, False])
+            self.assertEqual([p["transition"] for p in pushes], [True, True, True])
             self.assertEqual([r["percent"] for r in pushes[2]["state"]["printers"]], [0,80])
             self.assertFalse(any(p["alert"] for p in pushes))
 

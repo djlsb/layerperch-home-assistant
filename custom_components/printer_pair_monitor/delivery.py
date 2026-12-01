@@ -4,7 +4,6 @@ import base64
 import os
 import hashlib
 import hmac
-import json
 import re
 import time
 import uuid
@@ -194,7 +193,7 @@ class Delivery:
         selected = {row["id"] for row in visible}
         if enabled:
             pending = [dict(v) for v in self.record.get("pending_notices", [])
-                       if v["printer"] in selected and now - v["at"] < 3600]
+                       if v["printer"] in selected and now - v["at"] < (180 if v["phase"] == "Started" else 3600)]
         # A printer can enter Preparing one sample before its slicer title arrives.
         # Give that start one sample, without holding up other printers' alerts.
         by_id = {row["id"]: row for row in visible}
@@ -228,23 +227,28 @@ class Delivery:
                 seal_notice(self.entry.data["hook"], notice, task, reason)
             elif event == "Started":
                 notice["awaiting_task"] = True
+            # An undelivered start from an earlier observation is obsolete once
+            # the same printer stops, pauses or starts another job.
+            pending = [p for p in pending if p["printer"] != key or p["phase"] != "Started"]
             pending.append(notice)
         if phases != tracked or tasks != old_tasks or pending != self.record.get("pending_notices", []):
             self.record.update(job_phases=phases, job_tasks=tasks, pending_notices=pending)
             await self.store.async_save(self.record)
+        blocked_printers = set()
         for notice in list(pending):
-            if notice.get("awaiting_task"):
+            if notice.get("awaiting_task") or notice["printer"] in blocked_printers:
                 continue
             code = await self.post(session, {"event": "notification", "token": device["notification"],
                                              "notice": notice})
-            self.last_notice_result = {"phase": notice["phase"], "at": now, "http_status": code}
+            self.last_notice_result = {"phase": notice["phase"], "observed_at": notice["at"], "at": now, "http_status": code}
             if code == 410:
                 device.pop("notification", None)
                 pending.clear()
             elif code == 204:
                 pending.remove(notice)
             else:
-                break
+                blocked_printers.add(notice["printer"])
+                continue
             self.record["pending_notices"] = pending
             await self.store.async_save(self.record)
             if code == 410:
@@ -336,7 +340,9 @@ class Delivery:
                         photo_times.append(frame[1])
                     else:
                         photo_times.append(None)
-                signature = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+                # Progress, ETA and photos share a minute update. Phase, membership
+                # and error changes must reach the phone on the first observed sample.
+                lifecycle = [[r["id"], r["phase"], bool(r.get("printError"))] for r in current]
                 # Older viewers receive transitions on the existing card.
                 starts = [r for r in current if previous.get("phases", {}).get(r["id"]) in FINISHED | {"Idle"}]
                 # Give a new print immediate delivery even on an existing combined card
@@ -346,7 +352,7 @@ class Delivery:
                 enters_zero = any(key not in previous_zero for key in zero_ids)
                 same_token = previous.get("token") == token
                 needs_baseline = not same_token or "zero_ids" not in previous
-                transition = bool(needs_baseline or starts or changed or enters_zero)
+                transition = bool(needs_baseline or starts or changed or enters_zero or lifecycle != previous.get("lifecycle"))
                 alert = device["alerts"] and not device.get("notification") and bool(changed or starts)
                 notices = [{"name": r["name"], "phase": r["phase"]} for r in changed[:3]] if alert else []
                 if alert and starts:
@@ -360,7 +366,7 @@ class Delivery:
                     if event == "end" and previous.get("event") == "end":
                         continue
                     age = now - previous.get("at", 0)
-                    if previous.get("signature") == signature and event == previous.get("event") and age < 60 and not transition:
+                    if event == "update" and previous.get("event") == event and age < 59 and not transition:
                         continue
                 payload = {"token": token, "event": event, "group": group, "state": state,
                            "alert": alert, "notices": notices, "transition": transition}
@@ -378,7 +384,7 @@ class Delivery:
                 elif code == 204:
                     if event == "end":
                         device["updates"].pop(group, None)
-                    memo[group] = {"token": token, "event": event, "signature": signature, "at": now,
+                    memo[group] = {"token": token, "event": event, "lifecycle": lifecycle, "at": now,
                                    "started_at": started_at if event == "update" else now, "phases": phases, "zero_ids": zero_ids, "finished_at": {r["id"]: finished_at[r["id"]] for r in recent}}
                 else:
                     break

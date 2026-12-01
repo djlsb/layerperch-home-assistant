@@ -153,7 +153,8 @@ async def async_setup_entry(hass, entry):
                 rows = delivery.test_rows(rows)
             # Older apps read the optional title from jobFile.
             payload_rows = [dict(row, jobFile=row["taskName"]) if "taskName" in row else row for row in rows]
-            return web.json_response({"printers": payload_rows, "deliveryEnabled": enabled, "jobNotifications": enabled, "cameraProxy": True, "webRTC": True}, headers=NO_STORE)
+            return web.json_response({"printers": payload_rows, "deliveryEnabled": enabled, "jobNotifications": enabled,
+                                      "encryptedPreviews": bool(delivery and delivery.previews), "cameraProxy": True, "webRTC": True}, headers=NO_STORE)
         if isinstance(payload, dict) and set(payload) == {"registration"} and delivery:
             if payload["registration"] is None:
                 await delivery.clear()
